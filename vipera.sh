@@ -26007,7 +26007,7 @@ print_2title "CVE-2026-53266 ebtables OOB Write (CISA KEV)"
 _ebt_loaded=0
 if lsmod 2>/dev/null | grep -q "^ebtables"; then
   _ebt_loaded=1
-elif [ -d /proc/net ] && grep -q "ebtables" /proc/net/netfilter/nf_sockopt 2>/dev/null; then
+elif [ -d /sys/module/ebtables ] 2>/dev/null; then
   _ebt_loaded=1
 fi
 if [ "$_ebt_loaded" -eq 1 ]; then
@@ -26029,7 +26029,7 @@ print_2title "CVE-2026-31635 DirtyDecrypt (AF_RXRPC/RXGK LPE)"
 _rxrpc_risk=0
 if grep -q "CONFIG_AF_RXRPC=[my]" /boot/config-"$KVER" 2>/dev/null; then
   _rxrpc_risk=1
-elif grep -q "CONFIG_AF_RXRPC=[my]" /proc/config.gz 2>/dev/null; then
+elif zcat /proc/config.gz 2>/dev/null | grep -q "CONFIG_AF_RXRPC=[my]"; then
   _rxrpc_risk=1
 elif modinfo rxrpc 2>/dev/null | grep -q "filename"; then
   _rxrpc_risk=1
