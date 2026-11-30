@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Match /bin/sh behavior when the script is explicitly run with zsh.
 if command -v emulate >/dev/null 2>&1; then emulate sh; fi
 VERSION="ng"
@@ -6137,8 +6137,8 @@ vipera_start_host_checker_lookup(){
   [ "$VIPERA_HOST_CHECKER_STARTED" ] && return
   INTERNET_SEARCH_TIMEOUT=15
   VIPERA_HOST_CHECKER_STARTED="1"
-  VIPERA_HOST_CHECKER_OUT="${TMPDIR:-/tmp}/vipera_host_checker_$$.json"
-  VIPERA_HOST_CHECKER_ERR="${TMPDIR:-/tmp}/vipera_host_checker_$$.err"
+  VIPERA_HOST_CHECKER_OUT=$(mktemp "${TMPDIR:-/tmp}/vipera_host_checker_XXXXXX.json" 2>/dev/null || echo "${TMPDIR:-/tmp}/vipera_host_checker_$$.json")
+  VIPERA_HOST_CHECKER_ERR=$(mktemp "${TMPDIR:-/tmp}/vipera_host_checker_XXXXXX.err"  2>/dev/null || echo "${TMPDIR:-/tmp}/vipera_host_checker_$$.err")
   _hacktricks_host_checker_url="${HACKTRICKS_HOST_CHECKER_URL:-https://tools.hacktricks.wiki/api/host-checker}"
   _hacktricks_payload="$(vipera_host_checker_payload)"
   if command -v curl >/dev/null 2>&1; then
@@ -16802,7 +16802,7 @@ if { [ -z "$ROOT_FOLDER" ] || [ "$ROOT_FOLDER" = / ]; } &&
   sudo_needrestart_dir=${TMPDIR:-/tmp}
   if [ -d "$sudo_needrestart_dir" ] && [ -x "$sudo_needrestart_dir" ] &&
      [ -w "$sudo_needrestart_dir" ]; then
-    sudo_needrestart_config="$sudo_needrestart_dir/vipera-needrestart-$$.conf"
+    sudo_needrestart_config=$(mktemp "$sudo_needrestart_dir/vipera-needrestart-XXXXXX.conf" 2>/dev/null || echo "$sudo_needrestart_dir/vipera-needrestart-$$.conf")
     if [ ! -e "$sudo_needrestart_config" ] && [ ! -L "$sudo_needrestart_config" ]; then
       sudo_needrestart_timeout=${TIMEOUT:-$(command -v timeout 2>/dev/null)}
       if [ "$sudo_needrestart_timeout" ]; then
