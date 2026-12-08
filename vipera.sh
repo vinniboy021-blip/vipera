@@ -3067,9 +3067,12 @@ kercve_eval_req_token() {
     fi
     if printf "%s" "$KERNEL_CVE_REQ" | grep -q '^cmd:'; then
         _cve_cmd="${KERNEL_CVE_REQ#cmd:}"
-        # Allowlist: comandos simples de leitura sem metacaracteres de shell
-        # Rejeitar qualquer cmd contendo $( ) ` ; & | < > para prevenir injecao
-        case "$_cve_cmd" in *'$('*|*'`'*|*';'*|*'&'*|*'|'*|*'>'*|*'<'*)
+        # Rejeitar qualquer cmd contendo metacaracteres de shell perigosos,
+        # incluindo expansao de parametro ${, subshell $(, backtick, newline, NUL e globbing especial
+        case "$_cve_cmd" in *'$('*|*'`'*|*';'*|*'&'*|*'|'*|*'>'*|*'<'*|*'${'*|*'$['*|*'\n'*|*'~'*)
+          return 1 ;;
+        esac
+        case "$_cve_cmd" in *"$(printf '\n')"*|*"$(printf '\000')"*)
           return 1 ;;
         esac
         case "$_cve_cmd" in
@@ -4688,16 +4691,18 @@ checkLibblockdevCVE20256019() { (
 
 checkCreateReleaseAgent(){
   release_agent_breakout3="${release_agent_breakout3:-No}"
+  _cg_mount=$(mktemp -d "${TMPDIR:-/tmp}/.vipera_cgroup_XXXXXX" 2>/dev/null) || return
   for ss in $(awk -F: '/^[0-9]+:/{print $2}' /proc/$$/cgroup 2>/dev/null); do
-      if unshare -UrmC --propagation=unchanged sh -c "mount -t cgroup -o $ss cgroup /tmp/cgroup_3628d4 >/dev/null 2>&1 && test -w /tmp/cgroup_3628d4/release_agent" >/dev/null 2>&1 ; then
+      case "$ss" in *[!a-z0-9_,]*) continue ;; esac
+      if unshare -UrmC --propagation=unchanged sh -c "mount -t cgroup -o '$ss' cgroup '$_cg_mount' >/dev/null 2>&1 && test -w '$_cg_mount/release_agent'" >/dev/null 2>&1 ; then
           release_agent_breakout3="Yes (unshare with $ss)"
-          umount /tmp/cgroup_3628d4 >/dev/null 2>&1
-          rm -rf /tmp/cgroup_3628d4 >/dev/null 2>&1
-          break
+          umount "$_cg_mount" >/dev/null 2>&1
+          rm -rf "$_cg_mount" >/dev/null 2>&1
+          return
       fi
-      umount /tmp/cgroup_3628d4 >/dev/null 2>&1
-      rm -rf /tmp/cgroup_3628d4 >/dev/null 2>&1
+      umount "$_cg_mount" >/dev/null 2>&1
   done
+  rm -rf "$_cg_mount" >/dev/null 2>&1
 }
 
 ud7867_fixed_dpkg_version() {
@@ -5980,8 +5985,8 @@ check_tcp_80(){
     echo "  /bin/bash not found"
     return
   fi
-  # example.com
-  (bash -c '(echo >/dev/tcp/104.18.74.230/80 2>/dev/null && echo "Port 80 is accessible" && exit 0) 2>/dev/null || echo "Port 80 is not accessible"') & local_pid=$!
+  # example.com — use hostname instead of hardcoded IP to avoid leaking fixed external endpoint
+  (bash -c '(echo >/dev/tcp/example.com/80 2>/dev/null && echo "Port 80 is accessible" && exit 0) 2>/dev/null || echo "Port 80 is not accessible"') & local_pid=$!
   sleep $TIMEOUT_INTERNET_SECONDS_80 && kill -9 $local_pid 2>/dev/null && echo "Port 80 is not accessible"
 }
 
@@ -6134,12 +6139,13 @@ vipera_host_checker_payload(){
 }
 vipera_start_host_checker_lookup(){
   [ "$NOT_CHECK_EXTERNAL_HOSTNAME" ] && return
+  [ "$ONLINE_VULN_CHECKS" ] || return
   [ "$VIPERA_HOST_CHECKER_STARTED" ] && return
   INTERNET_SEARCH_TIMEOUT=15
   VIPERA_HOST_CHECKER_STARTED="1"
   VIPERA_HOST_CHECKER_OUT=$(mktemp "${TMPDIR:-/tmp}/vipera_host_checker_XXXXXX.json" 2>/dev/null || echo "${TMPDIR:-/tmp}/vipera_host_checker_$$.json")
   VIPERA_HOST_CHECKER_ERR=$(mktemp "${TMPDIR:-/tmp}/vipera_host_checker_XXXXXX.err"  2>/dev/null || echo "${TMPDIR:-/tmp}/vipera_host_checker_$$.err")
-  _hacktricks_host_checker_url="${HACKTRICKS_HOST_CHECKER_URL:-https://tools.hacktricks.wiki/api/host-checker}"
+  _hacktricks_host_checker_url="https://tools.hacktricks.wiki/api/host-checker"
   _hacktricks_payload="$(vipera_host_checker_payload)"
   if command -v curl >/dev/null 2>&1; then
     (curl -s "$_hacktricks_host_checker_url" -H "User-Agent: vipera" --data-binary "$_hacktricks_payload" -H "Content-Type: application/json" --max-time "$INTERNET_SEARCH_TIMEOUT" > "$VIPERA_HOST_CHECKER_OUT" 2>"$VIPERA_HOST_CHECKER_ERR") &
@@ -6302,8 +6308,8 @@ check_tcp_443(){
     echo "  /bin/bash not found"
     return
   fi
-  # example.com
-  (bash -c '(echo >/dev/tcp/104.18.74.230/443 2>/dev/null && echo "Port 443 is accessible" && exit 0) 2>/dev/null || echo "Port 443 is not accessible"') & local_pid=$!
+  # example.com — use hostname instead of hardcoded IP to avoid leaking fixed external endpoint
+  (bash -c '(echo >/dev/tcp/example.com/443 2>/dev/null && echo "Port 443 is accessible" && exit 0) 2>/dev/null || echo "Port 443 is not accessible"') & local_pid=$!
   sleep $TIMEOUT_INTERNET_SECONDS_443 && kill -9 $local_pid 2>/dev/null && echo "Port 443 is not accessible"
 }
 
@@ -7642,7 +7648,7 @@ print_sysctl_eq_zero() {
     local sysctl_value
     print_list "$label" "$NC"
     sysctl_value=$(cat "$sysctl_path" 2>/dev/null)
-    eval "$sysctl_var=\$sysctl_value"
+    printf -v "$sysctl_var" '%s' "$sysctl_value"
     if [ -z "$sysctl_value" ]; then
         echo_not_found "$sysctl_path"
     else
