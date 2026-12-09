@@ -74,10 +74,14 @@ OUTPUT_JSON=""
 OUTPUT_JSON_FILE=""
 OUTPUT_HTML_FILE=""
 OUTPUT_MD_FILE=""
+OUTPUT_SARIF_FILE=""
 BASELINE_JSON_FILE=""
 RESUME_MODE=""
 CHECKPOINT_FILE=""
 _VIPERA_SKIP_SECTION=""
+FAIL_SCORE=""
+WEBHOOK_URL=""
+_VIPERA_EXIT_CODE=0
 DEBUG=""
 AUTO_NETWORK_SCAN=""
 EXTRA_CHECKS=""
@@ -134,6 +138,28 @@ ${NC}This tool enum and search possible misconfigurations$DG (known vulns, user,
         ${YELLOW}    --offline${BLUE} Disable all outbound network connections (implies -n, disables -V)
         ${YELLOW}    --resume${BLUE} Skip sections already completed (requires --checkpoint)
         ${YELLOW}    --checkpoint=<file>${BLUE} File to record/read completed sections for resume support$NC"
+# Carregar arquivo de configuração do usuário (~/.vipera.conf)
+_vipera_conf="${HOME:-/root}/.vipera.conf"
+if [ -f "$_vipera_conf" ] && [ -r "$_vipera_conf" ]; then
+  _conf_owner=$(stat -c '%u' "$_vipera_conf" 2>/dev/null)
+  _conf_mode=$(stat -c '%a' "$_vipera_conf" 2>/dev/null)
+  if [ "$_conf_owner" = "$(id -u)" ]; then
+    case "$_conf_mode" in
+      *2|*3|*6|*7) printf "${YELLOW}[!] ~/.vipera.conf gravavel por outros -- ignorando por seguranca${NC}\n" >&2;;
+      *)
+        while IFS= read -r _conf_line; do
+          case "$_conf_line" in
+            '#'*|'') continue;;
+            OFFLINE_MODE=1) OFFLINE_MODE="1"; NOT_CHECK_EXTERNAL_HOSTNAME="1"; ONLINE_VULN_CHECKS="";;
+            SECTION_TIMEOUT=[0-9]*) _ct="${_conf_line#SECTION_TIMEOUT=}"; case "$_ct" in ''|*[!0-9]*) ;; *) SECTION_TIMEOUT="$_ct";; esac;;
+            NO_COLOR=1) NO_COLOR="1";;
+            REUSE_CACHE=1) REUSE_CACHE="1";;
+          esac
+        done < "$_vipera_conf"
+        ;;
+    esac
+  fi
+fi
 # Pré-processar flags longas antes do getopts (que só suporta flags curtas)
 OFFLINE_MODE=""
 for _prearg in "$@"; do
@@ -146,7 +172,10 @@ for _prearg in "$@"; do
       [ -L "$CHECKPOINT_FILE" ] && { echo "ERROR: --checkpoint must not be a symlink" >&2; exit 1; };;
     --reuse-cache) REUSE_CACHE="1";;
     --section-timeout=*) _st_val="${_prearg#--section-timeout=}"; case "$_st_val" in ''|*[!0-9]*) ;; *) SECTION_TIMEOUT="$_st_val";; esac;;
-
+    --sarif=*) OUTPUT_SARIF_FILE="${_prearg#--sarif=}";;
+    --fail-score=*) _fs_val="${_prearg#--fail-score=}"; case "$_fs_val" in ''|*[!0-9]*) ;; *) FAIL_SCORE="$_fs_val";; esac;;
+    --webhook=*) WEBHOOK_URL="${_prearg#--webhook=}"
+      case "$WEBHOOK_URL" in https://*|http://*) ;; *) echo "ERROR: --webhook must start with http:// or https://" >&2; exit 1;; esac;;
     --) break;;
   esac
 done
@@ -6181,6 +6210,45 @@ check_ldso_hijack(){
     fi
   done
 }
+check_dbus_policies(){
+  for _dbus_dir in /etc/dbus-1/system.d /usr/share/dbus-1/system.d /etc/dbus-1/session.d /usr/share/dbus-1/session.d; do
+    [ -d "$_dbus_dir" ] || continue
+    for _dbus_policy in "$_dbus_dir"/*.conf; do
+      [ -f "$_dbus_policy" ] || continue
+      if grep -qE '<allow[^>]*(send_destination|receive_sender)' "$_dbus_policy" 2>/dev/null; then
+        if ! grep -qE 'user=|group=' "$_dbus_policy" 2>/dev/null; then
+          extra_hit "D-Bus policy sem restricao de usuario: $_dbus_policy -- qualquer processo pode chamar o servico"
+          grep -E '<allow|<deny' "$_dbus_policy" 2>/dev/null | head -5
+        fi
+      fi
+      if grep -qE 'context="default"' "$_dbus_policy" 2>/dev/null && grep -qE '<allow>' "$_dbus_policy" 2>/dev/null; then
+        extra_hit "D-Bus policy com context=default + allow em $_dbus_policy"
+      fi
+    done
+  done
+}
+check_systemd_user_units(){
+  for _sud in /usr/lib/systemd/user /usr/local/lib/systemd/user /etc/systemd/user; do
+    [ -d "$_sud" ] || continue
+    if [ -w "$_sud" ]; then
+      extra_hit "Diretorio de systemd user units gravavel: $_sud -- injecao de unit file no login do usuario"
+      ls -la "$_sud" 2>/dev/null | head -5
+    fi
+    find "$_sud" -maxdepth 1 \( -name "*.service" -o -name "*.timer" \) 2>/dev/null | while IFS= read -r _uf; do
+      [ -w "$_uf" ] && extra_hit "Systemd user unit gravavel: $_uf"
+    done
+  done
+  for _home in /home/* /root; do
+    _user_unit_dir="$_home/.config/systemd/user"
+    [ -d "$_user_unit_dir" ] || continue
+    if [ -w "$_user_unit_dir" ]; then
+      extra_hit "Diretorio ~/.config/systemd/user gravavel: $_user_unit_dir"
+    fi
+    find "$_user_unit_dir" -maxdepth 1 \( -name "*.service" -o -name "*.timer" \) 2>/dev/null | while IFS= read -r _uf; do
+      [ -w "$_uf" ] && extra_hit "Systemd user unit gravavel: $_uf"
+    done
+  done
+}
 vipera_os_release_field(){
   [ -r /etc/os-release ] || return
   awk -F= -v key="$1" '
@@ -7834,12 +7902,27 @@ print_2title "Protections" "T1518.001"
 print_list "AppArmor enabled? .............. "$NC
 if [ "$(command -v aa-status 2>/dev/null || echo -n '')" ]; then
     aa-status 2>&1 | sed "s,disabled,${SED_RED},"
+    # Detectar perfis em modo complain (não enforce)
+    _aa_complain=$(aa-status 2>/dev/null | grep "profiles are in complain mode" | grep -o "[0-9]*" | head -1)
+    if [ "${_aa_complain:-0}" -gt 0 ] 2>/dev/null; then
+      extra_hit "AppArmor: $_aa_complain perfil(s) em modo COMPLAIN (nao enforce) -- bypass possivel"
+      aa-status 2>/dev/null | awk '/in complain mode/{f=1;next} f && /^   /{print} /^[0-9]/{f=0}' | head -20
+    fi
 elif [ "$(command -v apparmor_status 2>/dev/null || echo -n '')" ]; then
     apparmor_status 2>&1 | sed "s,disabled,${SED_RED},"
 elif [ "$(ls -d /etc/apparmor* 2>/dev/null)" ]; then
     ls -d /etc/apparmor*
+    [ -f /sys/kernel/security/apparmor/profiles ] && grep "complain" /sys/kernel/security/apparmor/profiles 2>/dev/null | head -10 && extra_hit "AppArmor: perfis em modo complain detectados"
 else
     echo_not_found "AppArmor"
+fi
+# SELinux: detectar dominios em modo permissive individualmente
+if command -v semanage >/dev/null 2>&1; then
+  _se_permissive=$(semanage permissive -l 2>/dev/null | grep -v "^$\|^Customized\|^Builtin\|^---")
+  if [ -n "$_se_permissive" ]; then
+    extra_hit "SELinux: dominios em modo permissive individualmente -- bypass parcial possivel"
+    printf "%s\n" "$_se_permissive" | head -20
+  fi
 fi
 #-- SY) AppArmor2
 print_list "AppArmor profile? .............. "$NC
@@ -23155,6 +23238,20 @@ if [ "$MACPEAS" ] && ! [ "$FAST" ] && ! [ "$SUPERFAST" ] && ! [ "$(command -v ge
   ls -RAle / 2>/dev/null | grep -v "group:everyone deny delete" | grep -E -B1 "\d: " | head -n 70 | sed -${E} "s,$sh_usrs,${SED_LIGHT_CYAN}," | sed -${E} "s,$nosh_usrs,${SED_BLUE}," | sed -${E} "s,$knw_usrs,${SED_GREEN}," | sed "s,$USER,${SED_RED}," | sed -${E} "s,$writeVB,${SED_RED_YELLOW},g" | sed -${E} "s,$writeB,${SED_RED},g"
 fi
 echo ""
+# Verificar ACLs perigosas em arquivos sensíveis específicos
+if command -v getfacl >/dev/null 2>&1; then
+  print_2title "ACLs perigosas em arquivos sensiveis" "T1222,T1083"
+  for _acl_f in /etc/shadow /etc/sudoers /root/.ssh/authorized_keys /etc/passwd /etc/gshadow; do
+    [ -e "$_acl_f" ] || continue
+    _acl_out=$(getfacl -p "$_acl_f" 2>/dev/null)
+    [ -z "$_acl_out" ] && continue
+    if printf '%s' "$_acl_out" | grep -Eq "^(user|group):[^:]+:(r|w|rw)" 2>/dev/null; then
+      _acl_entry=$(printf '%s' "$_acl_out" | grep -E "^(user|group):[^:]+:(r|w|rw)")
+      extra_hit "ACL perigosa em $_acl_f: $_acl_entry"
+      printf "%s\n" "$_acl_out"
+    fi
+  done
+fi
 
 fi
 
@@ -23403,6 +23500,13 @@ if ! [ "$SEARCH_IN_FOLDER" ] && ! [ "$IAMROOT" ]; then
   check_ldso_hijack
 fi
 
+fi
+
+if check_mitre_filter "T1543.001"; then
+print_2title "D-Bus Policy Files" "T1543.001"
+check_dbus_policies
+print_2title "Systemd User Unit Dirs Writable" "T1543.001"
+check_systemd_user_units
 fi
 
 if check_mitre_filter "T1546.004"; then
@@ -25356,13 +25460,24 @@ for _pid_dir in /proc/[0-9]*/; do
 done
 
 # ── NFS no_root_squash ───────────────────────────────────
-print_2title "NFS -- no_root_squash"
+print_2title "NFS -- no_root_squash / no_all_squash" "T1210,T1082"
 if [ -f "/etc/exports" ]; then
   cat /etc/exports
-  grep -q "no_root_squash" /etc/exports && \
-    extra_hit "NFS com no_root_squash -- escalada de root possivel via NFS mount"
+  if grep -qE "no_root_squash|no_all_squash" /etc/exports 2>/dev/null; then
+    extra_hit "NFS export com no_root_squash ou no_all_squash -- root de cliente pode escrever como root local"
+  fi
+  if grep -qE "\*\(rw" /etc/exports 2>/dev/null; then
+    extra_hit "NFS export world-writable *(rw) -- qualquer host pode montar e escrever"
+  fi
 fi
-mount 2>/dev/null | grep nfs
+mount 2>/dev/null | grep -i nfs
+if command -v showmount >/dev/null 2>&1; then
+  _sm_out=$(showmount -e localhost 2>/dev/null)
+  if [ -n "$_sm_out" ]; then
+    printf "%s\n" "$_sm_out"
+    printf '%s' "$_sm_out" | grep -qv "^Export list" && extra_hit "NFS shares exportados localmente (showmount -e) -- verifique permissoes"
+  fi
+fi
 
 # ── Cron Avançado ────────────────────────────────────────
 print_2title "Cron -- Scripts Chamados Graváveis"
@@ -26684,6 +26799,27 @@ if [ -n "$BASELINE_JSON_FILE" ] && [ -f "$BASELINE_JSON_FILE" ] && [ -n "$OUTPUT
   fi
 fi
 
+# ── SARIF output (--sarif=<file>) ────────────────────────
+if [ -n "$OUTPUT_SARIF_FILE" ] && [ -f "${HITS_FILE:-/dev/null}" ]; then
+  _sarif_host=$(hostname 2>/dev/null | sed 's/"/\\"/g')
+  _sarif_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)
+  _sarif_score="0"; [ -f "$SCORE_FILE" ] && _sarif_score=$(head -1 "$SCORE_FILE" 2>/dev/null)
+  printf '{\n  "version": "2.1.0",\n  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",\n' > "$OUTPUT_SARIF_FILE"
+  printf '  "runs": [{\n    "tool": {"driver": {"name": "vipera", "version": "%s", "informationUri": "https://github.com/vinniboy021-blip/vipera"}},\n' "$VERSION" >> "$OUTPUT_SARIF_FILE"
+  printf '    "properties": {"host": "%s", "date": "%s", "score": %s},\n' "$_sarif_host" "$_sarif_date" "$_sarif_score" >> "$OUTPUT_SARIF_FILE"
+  printf '    "results": [\n' >> "$OUTPUT_SARIF_FILE"
+  _sarif_first=1
+  while IFS= read -r _raw_hit; do
+    [ -z "$_raw_hit" ] && continue
+    _sarif_sec=$(printf '%s' "$_raw_hit" | cut -f1 | sed 's/\\/\\\\/g; s/"/\\"/g')
+    _sarif_msg=$(printf '%s' "$_raw_hit" | cut -f2- | sed 's/\x1B\[[0-9;]*[mKHfJsu]//g; s/\\/\\\\/g; s/"/\\"/g')
+    [ "$_sarif_first" = "1" ] && _sarif_first=0 || printf ',\n' >> "$OUTPUT_SARIF_FILE"
+    printf '      {"ruleId": "%s", "level": "warning", "message": {"text": "%s"}}' "$_sarif_sec" "$_sarif_msg" >> "$OUTPUT_SARIF_FILE"
+  done < "$HITS_FILE"
+  printf '\n    ]\n  }]\n}\n' >> "$OUTPUT_SARIF_FILE"
+  printf "\n${BLUE}[i] Relatório SARIF gerado: %s${NC}\n" "$OUTPUT_SARIF_FILE"
+fi
+
 # ── Score final de risco ─────────────────────────────────
 print_title "SCORE DE RISCO FINAL"
 
@@ -27274,6 +27410,35 @@ printf "\n"
 printf "${BOLD}${BLUE}╚══════════════════════════════════════════════════════╝${NC}\n"
 printf "\n"
 
+# ── Webhook (--webhook=<url>) ────────────────────────────
+if [ -n "$WEBHOOK_URL" ] && [ -n "$OUTPUT_JSON_FILE" ] && [ -f "$OUTPUT_JSON_FILE" ]; then
+  printf "\n${BLUE}[i] Enviando resultado para webhook: %s${NC}\n" "$WEBHOOK_URL"
+  if command -v curl >/dev/null 2>&1; then
+    curl -s -X POST -H "Content-Type: application/json" \
+      --data-binary @"$OUTPUT_JSON_FILE" --max-time 30 \
+      "$WEBHOOK_URL" >/dev/null 2>&1 && \
+      printf "${GREEN}[+] Webhook enviado com sucesso${NC}\n" || \
+      printf "${YELLOW}[!] Webhook falhou (timeout ou erro de rede)${NC}\n"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q --post-file="$OUTPUT_JSON_FILE" --header="Content-Type: application/json" \
+      --timeout=30 -O /dev/null "$WEBHOOK_URL" 2>/dev/null && \
+      printf "${GREEN}[+] Webhook enviado com sucesso${NC}\n" || \
+      printf "${YELLOW}[!] Webhook falhou${NC}\n"
+  else
+    printf "${YELLOW}[!] Webhook: curl e wget nao disponiveis${NC}\n"
+  fi
+fi
+
+# ── Exit code por threshold (--fail-score=<N>) ──────────
+if [ -n "$FAIL_SCORE" ] && [ -f "$SCORE_FILE" ]; then
+  _final_score=$(head -1 "$SCORE_FILE" 2>/dev/null)
+  case "${_final_score:-0}" in ''|*[!0-9]*) _final_score=0;; esac
+  if [ "$_final_score" -ge "$FAIL_SCORE" ] 2>/dev/null; then
+    printf "\n${RED}[!] Score %s >= threshold %s -- saindo com codigo 1 (CI/CD fail)${NC}\n" "$_final_score" "$FAIL_SCORE" >&2
+    _VIPERA_EXIT_CODE=1
+  fi
+fi
+
 # ── Limpeza ───────────────────────────────────────────────
 # Aguardar flush do pipe de -R antes de limpar (evita truncamento do output file)
 [ -n "$OUTPUT_FILE" ] && wait
@@ -27283,3 +27448,4 @@ rm -f "$HITS_FILE" "$SCORE_FILE" "$SC_REASONS_FILE" "$EXPLOITS_FILE" \
 echo ''
 echo ''
 if [ "$WAIT" ]; then echo "Press enter to continue"; read "asd"; fi
+exit "$_VIPERA_EXIT_CODE"
