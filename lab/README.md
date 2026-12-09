@@ -45,23 +45,31 @@ make vipera TARGET=secrets
 | `secrets` | `lpe_secrets` | Chave SSH privada; DB_PASSWORD em env; token Vault; .git-credentials; .my.cnf; .pgpass; senha em bash_history |
 | `kernel` | `lpe_kernel` | Container privilegiado; CAP_SYS_ADMIN; cgroup release_agent; /etc/crontab gravável |
 | `misc` | `lpe_misc` | umask 0 em /etc/profile; ld.so.conf.d gravável; logrotate.d gravável; usuário no grupo docker; /etc/shadow legível; __pycache__ gravável |
+| `capabilities` | `lpe_capabilities` | CAP_NET_RAW (tcpdump) + CAP_SYS_PTRACE (strace) — cross-reference com interpretadores |
+| `path_hijack` | `lpe_path_hijack` | SUID `/usr/local/bin/status_check` chama `ps` sem path absoluto; `/opt/tools` world-writable no início do PATH |
+| `container_escape` | `lpe_container_escape` | docker.sock montado — escape via criação de container privilegiado |
+
+> **Aviso:** `path_hijack` e `container_escape` são misconfigurações **intencionais** para fins de treino. Não use essas imagens fora de ambiente isolado.
 
 ---
 
 ## Suite de Testes
 
-O arquivo `run_tests.sh` contém **40 testes** distribuídos por categoria:
+O arquivo `run_tests.sh` contém testes distribuídos por categoria:
 
-| Categoria | Testes | Descrição |
-|-----------|--------|-----------|
-| `suid` | 8 | SUID bits, capabilities, arquivos graváveis |
-| `sudo` | 7 | Misconfigs sudo, env_keep, PYTHONPATH hijacking |
-| `cron` | 4 | Wildcards, PATH inseguro |
-| `secrets` | 8 | Credenciais, tokens, histórico |
-| `kernel` | 4 | Container escape, cgroups |
-| `misc` | 8 | Permissões, grupos, sumário de score |
-| `flags` | 4–5 | Flags -N, -R, -q, -j |
-| `fp` | 3 | Falsos positivos (sistema limpo) |
+| Categoria | Descrição |
+|-----------|-----------|
+| `suid` | SUID bits, capabilities, arquivos graváveis |
+| `sudo` | Misconfigs sudo, env_keep, PYTHONPATH hijacking |
+| `cron` | Wildcards, PATH inseguro |
+| `secrets` | Credenciais, tokens, histórico |
+| `kernel` | Container escape, cgroups |
+| `misc` | Permissões, grupos, sumário de score |
+| `capabilities` | CAP_NET_RAW, CAP_SYS_PTRACE, cross-reference interpretadores |
+| `path_hijack` | PATH hijack via diretório world-writable |
+| `container_escape` | docker.sock exposure |
+| `flags` | Flags -N, -R, -q, -j, -k, -H |
+| `fp` | Falsos positivos (sistema limpo) |
 
 ### Funções de assert
 
@@ -86,7 +94,10 @@ results/
 ├── cron.txt
 ├── secrets.txt
 ├── kernel.txt
-└── misc.txt
+├── misc.txt
+├── capabilities.txt
+├── path_hijack.txt
+└── container_escape.txt
 ```
 
 Resultados com `> 50KB` são **reutilizados** entre execuções (evita re-execução).  
@@ -125,6 +136,7 @@ Use `--rebuild` para forçar nova execução.
    ```
 3. Adicionar função `test_nome()` em `run_tests.sh`
 4. Incluir `nome` na lista `targets` na função `main()`
+5. Se o target contiver misconfigurações intencionais, adicionar comentário no Dockerfile
 
 ---
 

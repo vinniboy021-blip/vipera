@@ -23,6 +23,18 @@ bash vipera.sh -R /tmp/relatorio.txt
 # Exportar hits/score/razões como JSON
 bash vipera.sh -j /tmp/hits.json
 
+# Gerar relatório HTML auto-contido
+bash vipera.sh -j /tmp/hits.json -H /tmp/relatorio.html
+
+# Gerar relatório Markdown (Obsidian/Notion)
+bash vipera.sh -j /tmp/hits.json -k /tmp/relatorio.md
+
+# Comparar com baseline anterior
+bash vipera.sh -j /tmp/atual.json -b /tmp/anterior.json
+
+# Modo offline (sem tráfego de rede externo)
+bash vipera.sh --offline -j /tmp/hits.json
+
 # Todas as verificações extras
 bash vipera.sh -a
 ```
@@ -31,30 +43,62 @@ bash vipera.sh -a
 
 ## Flags
 
+### Verificações
+
 | Flag | Descrição |
 |------|-----------|
 | `-a` | Todas as verificações: processos 1 min, brute force su, checks extras |
 | `-s` | Modo rápido/stealth (pula checks lentos) |
 | `-e` | Verificações extras |
 | `-r` | Habilita regexes (pode demorar horas) |
+| `-o <checks>` | Executa apenas checks selecionados (lista separada por vírgula) |
+| `-T <técnicas>` | Filtra por técnicas MITRE ATT&CK (ex: `-T T1057,T1082`) |
+| `-V` | Envia inventário para HackTricks (lookup online de CVEs) |
+| `-P <senha>` | Senha para `sudo -l` e brute force de outros usuários via `su` |
+| `-n` | Não verifica hostname/IP em listas de maliciosos |
+
+### Output
+
+| Flag | Descrição |
+|------|-----------|
 | `-N` | Sem cores (também respeita `NO_COLOR`) |
 | `-q` | Sem banner |
 | `-R <arquivo>` | Salva saída em arquivo sem códigos ANSI |
-| `-j <arquivo>` | Exporta hits, score e razões como JSON |
-| `-P <senha>` | Senha para `sudo -l` e brute force de outros usuários via `su` |
-| `-o <checks>` | Executa apenas checks selecionados (lista separada por vírgula) |
-| `-T <técnicas>` | Filtra por técnicas MITRE ATT&CK (ex: `-T T1057,T1082`) |
-| `-w` | Aguarda entre blocos grandes |
-| `-D` | Modo debug |
-| `-V` | Envia inventário para HackTricks (lookup online de CVEs) |
-| `-n` | Não verifica hostname/IP em listas de maliciosos |
-| `-z <N>` | Define número de threads para checks paralelos |
+| `-j <arquivo>` | Exporta hits, score e razões como JSON estruturado |
+| `-H <arquivo>` | Gera relatório HTML auto-contido com score colorido |
+| `-k <arquivo>` | Gera relatório Markdown (compatível com Obsidian/Notion) |
+| `-b <baseline.json>` | Compara com execução anterior — exibe findings novos e resolvidos (requer `-j`) |
+
+### Rede
+
+| Flag | Descrição |
+|------|-----------|
+| `-t` | Scan de rede automático (escreve em arquivos) |
 | `-d <IP/MASK>` | Descoberta de hosts (fping/ping) |
 | `-p <portas> -d <IP/MASK>` | Descoberta com scan de portas TCP (nc) |
 | `-i <IP> [-p <portas>]` | Scan de IP com nc |
-| `-f <pasta>` | Analisa firmware/pasta em busca de senhas e permissões |
 | `-F LOCAL:LPORT:REMOTE:RPORT` | Port forwarding reverso |
+
+### Misc
+
+| Flag | Descrição |
+|------|-----------|
+| `-f <pasta>` | Analisa firmware/pasta em busca de senhas e permissões |
+| `-z <N>` | Define número de threads para checks paralelos |
+| `-w` | Aguarda entre blocos grandes |
+| `-D` | Modo debug |
 | `-h` | Exibe ajuda |
+
+### Flags longas
+
+| Flag | Descrição |
+|------|-----------|
+| `--version` | Exibe versão e sai |
+| `--offline` | Desabilita todo tráfego de rede externo (implica `-n`, desabilita `-V`) |
+| `--resume` | Pula seções já concluídas (requer `--checkpoint`) |
+| `--checkpoint=<arquivo>` | Arquivo para registrar/ler seções concluídas |
+| `--reuse-cache` | Reusa o cache de `find` de uma execução anterior (acelera varreduras repetidas) |
+| `--section-timeout=<seg>` | Timeout por seção em segundos (padrão: 300, intervalo: 10–3600) |
 
 ---
 
@@ -78,21 +122,57 @@ Ao final da execução é exibido um **sumário visual** com:
 | 5 | Usuário no grupo docker, chave SSH privada exposta |
 | 3-4 | Configurações suspeitas, credenciais em arquivos |
 
-### Exportação JSON (`-j`)
+---
 
-O arquivo gerado contém:
+## Formatos de Saída
+
+### JSON (`-j`)
 
 ```json
 {
+  "version": "ng",
+  "hostname": "target01",
+  "date": "2026-12-09T10:30:00Z",
   "score": 42,
   "risk_level": "CRÍTICO",
-  "hits": ["sudo NOPASSWD ALL detectado", "..."],
-  "top_findings": ["[+10] bash suid detectado", "..."],
-  "exploits": ["python3 -c 'import os; os.execl(\"/bin/sh\", \"sh\")' # via SUID"],
-  "timestamp": "2026-11-22T10:30:00Z",
-  "hostname": "target01",
-  "user": "www-data"
+  "hits": [
+    {"section": "sudo_checks", "msg": "sudo NOPASSWD ALL detectado"},
+    {"section": "suid_files",  "msg": "bash suid encontrado"}
+  ],
+  "top_findings": ["[+10] bash suid detectado"],
+  "exploits": ["python3 -c 'import os; os.execl(\"/bin/sh\", \"sh\")' # via SUID"]
 }
+```
+
+### HTML (`-H`)
+
+Relatório auto-contido (sem dependências externas) com:
+- Cabeçalho com hostname, data e score colorido por nível de risco
+- Lista de findings agrupados por seção
+- Contribuições do score
+- Seguro contra XSS (escaping completo de `&`, `<`, `>`, `"` e ANSI)
+
+### Markdown (`-k`)
+
+Relatório `.md` com cabeçalho, findings em lista e contribuições do score. Compatível com Obsidian, Notion e qualquer renderizador Markdown.
+
+### Diff/Baseline (`-b`)
+
+```bash
+# Primeira execução (cria baseline)
+bash vipera.sh -j /tmp/baseline.json
+
+# Execução posterior (mostra o que mudou)
+bash vipera.sh -j /tmp/atual.json -b /tmp/baseline.json
+```
+
+Saída:
+```
+[i] Diff vs baseline /tmp/baseline.json:
+    +3 new findings  -1 resolved findings
+  NEW findings (not in baseline):
+  + cap_setuid em python3 detectado
+  ...
 ```
 
 ---
@@ -107,20 +187,20 @@ O arquivo gerado contém:
 | CVE-2022-0847 | Dirty Pipe — kernel 5.8–5.16.11 | 9 | Versão kernel |
 | CVE-2024-1086 | nftables UAF — kernel 5.14–6.5 | 9 | kernel + nf_tables + userns |
 | CVE-2024-21626 | runc container escape (< 1.1.12) | 9 | runc em container |
+| CVE-2024-6387 | regreSSHion — sshd 8.5p1–9.7p1 RCE pre-auth | 9 | Versão sshd |
 | CVE-2024-50264 | vsock/virtio UAF — kernel 4.8–6.11 | 8 | vsock/virtio_transport carregado |
 | CVE-2024-56614 | eBPF XSK OOB write — kernel 4.18–6.12 | 8 | BPF não restrito |
 | CVE-2024-56615 | eBPF DEVMAP OOB write — kernel 4.18–6.12 | 8 | BPF não restrito |
 | CVE-2024-26923 | af_unix race UAF — Ubuntu 24.04 kernel 6.8.x | 8 | Ubuntu 24.04 + kernel < 6.8.7 |
 | CVE-2025-21756 | vmalloc UAF — kernel 6.1–6.12.4 | 8 | Versão kernel |
+| CVE-2022-0185 | fsconfig heap overflow — kernel < 5.16.2 | 8 | Versão kernel |
+| CVE-2023-0386 | overlayfs setuid copy-up — kernel < 6.2 | 8 | Versão kernel |
 | CVE-2024-53141 | ipset bitmap OOB write — kernel 2.6–6.12 | 7 | ip_set carregado |
 | CVE-2024-43882 | execve TOCTOU setuid race — kernel 5.5–6.10.6 | 7 | Versão kernel |
 | CVE-2025-32463 | sudo heap overflow (< 1.9.17p1) | 7 | Versão sudo |
 | CVE-2016-5195 | Dirty COW | 7 | Versão kernel < 4.8.3 |
 | CVE-2025-6019 | udisks2 < 2.10.1 — Polkit filesystem mount bypass | 7 | udisks2 ativo + versão |
 | CVE-2023-4911 | Looney Tunables — glibc < 2.38 GLIBC_TUNABLES | 7 | Versão glibc |
-| CVE-2024-6387 | regreSSHion — sshd 8.5p1–9.7p1 RCE pre-auth | 9 | Versão sshd |
-| CVE-2022-0185 | fsconfig heap overflow — kernel < 5.16.2 | 8 | Versão kernel |
-| CVE-2023-0386 | overlayfs setuid copy-up — kernel < 6.2 | 8 | Versão kernel |
 
 ---
 
@@ -129,12 +209,15 @@ O arquivo gerado contém:
 Além das verificações padrão, a ferramenta inclui:
 
 - **`/etc/update-motd.d/` gravável** — permite execução como root no login (score 9)
-- **Systemd timers com ExecStart gravável** — escalação via serviço agendado (score 9)  
+- **Systemd timers com ExecStart gravável** — escalação via serviço agendado (score 9)
 - **`/proc/sysrq-trigger` gravável** — pode travar/reiniciar sistema (score 7)
-- **PYTHONPATH / PERL5LIB / RUBYLIB em `env_keep`** — hijacking de módulos via sudo (score 7)
+- **`PYTHONPATH` / `PERL5LIB` / `RUBYLIB` em `env_keep`** — hijacking de módulos via sudo (score 7)
 - **`__pycache__` gravável em PATH de root** — injeção de código Python
 - **Credenciais em `.env`, histórico bash, `.my.cnf`, `.pgpass`**
 - **Tokens HashiCorp Vault, AWS keys, GitHub tokens**
+- **Variáveis de ambiente com alta entropia de Shannon** — possíveis segredos/tokens não catalogados
+- **Interpretadores com capabilities perigosas** (`cap_setuid`, `cap_net_raw`, `=ep`) via cross-reference GTFObins
+- **Diretórios graváveis em `ld.so.conf`** — permite LD_PRELOAD hijack em binários SUID
 
 ---
 
@@ -164,19 +247,22 @@ make vipera TARGET=secrets
 
 ```
 vipera/
-├── vipera.sh          # Script principal (26812 linhas)
+├── vipera.sh          # Script principal (27k+ linhas)
 └── lab/
     ├── docker-compose.yml
     ├── Makefile
-    ├── run_tests.sh    # Suite de testes funcionais (40 testes)
+    ├── run_tests.sh    # Suite de testes funcionais
     ├── results/        # Outputs dos testes (gerado)
     └── targets/        # Dockerfiles dos containers vulneráveis
-        ├── suid/       # SUID bits + capabilities
-        ├── sudo/       # Sudo misconfigs
-        ├── cron/       # Cron wildcards + PATH inseguro
-        ├── secrets/    # Credenciais expostas
-        ├── kernel/     # Container escape + cgroups
-        └── misc/       # umask, ld.so, logrotate, docker group
+        ├── suid/            # SUID bits + capabilities
+        ├── sudo/            # Sudo misconfigs
+        ├── cron/            # Cron wildcards + PATH inseguro
+        ├── secrets/         # Credenciais expostas
+        ├── kernel/          # Container escape + cgroups
+        ├── misc/            # umask, ld.so, logrotate, docker group
+        ├── capabilities/    # CAP_NET_RAW + CAP_SYS_PTRACE
+        ├── path_hijack/     # SUID + PATH hijack (world-writable /opt/tools)
+        └── container_escape/ # docker.sock escape
 ```
 
 ---
@@ -188,6 +274,8 @@ vipera/
 | `NO_COLOR=1` | Desabilita cores (equivalente a `-N`) |
 | `EXTRA_JSON=1` | Habilita exportação JSON (equivalente a `-j`) |
 | `DEBUG=1` | Modo debug verboso |
+| `SECTION_TIMEOUT=N` | Timeout por seção em segundos (padrão: 300) |
+| `TMPDIR=<path>` | Diretório para arquivos temporários |
 
 ---
 
@@ -195,5 +283,8 @@ vipera/
 
 - Execute **somente em ambientes autorizados** (pentest, CTF, lab)
 - A flag `-V` envia dados para servidor externo (HackTricks)
-- Arquivos temporários são criados em `/tmp/.lpe_*` e removidos ao final
+- `--offline` desabilita **todo** tráfego externo: TCP/80, TCP/443, ICMP, DNS
+- Arquivos temporários são criados em `$TMPDIR` e removidos ao final via trap
+- `--checkpoint` aceita apenas caminhos absolutos e rejeita symlinks
+- `--reuse-cache` verifica dono e permissões do diretório antes de reutilizar
 - Use `-R` para gerar relatórios limpos sem ANSI para inclusão em documentos
