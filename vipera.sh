@@ -1,7 +1,7 @@
 #!/bin/bash
 # Match /bin/sh behavior when the script is explicitly run with zsh.
 if command -v emulate >/dev/null 2>&1; then emulate sh; fi
-VERSION="ng"
+VERSION="2.0.0"
 # Registro global de arquivos temporários para limpeza no EXIT/INT/TERM
 _VIPERA_TMPFILES=""
 _vipera_register_tmp() { _VIPERA_TMPFILES="$_VIPERA_TMPFILES $1"; }
@@ -137,7 +137,14 @@ ${NC}This tool enum and search possible misconfigurations$DG (known vulns, user,
         ${YELLOW}    --version${BLUE} Print version and exit
         ${YELLOW}    --offline${BLUE} Disable all outbound network connections (implies -n, disables -V)
         ${YELLOW}    --resume${BLUE} Skip sections already completed (requires --checkpoint)
-        ${YELLOW}    --checkpoint=<file>${BLUE} File to record/read completed sections for resume support$NC"
+        ${YELLOW}    --checkpoint=<file>${BLUE} File to record/read completed sections for resume support
+        ${YELLOW}    --reuse-cache${BLUE} Reuse existing find cache from a previous run (faster repeated scans)
+        ${YELLOW}    --section-timeout=<secs>${BLUE} Timeout per section in seconds (default: 300, range: 10-3600)
+        ${YELLOW}    --sarif=<file>${BLUE} Save results as SARIF 2.1.0 (GitHub Code Scanning compatible)
+        ${YELLOW}    --fail-score=<N>${BLUE} Exit with code 1 if final score >= N (useful for CI/CD pipelines)
+        ${YELLOW}    --webhook=<url>${BLUE} POST JSON results to URL on completion (requires -j; blocked by --offline)
+        ${YELLOW}    --offline${BLUE} Disable all outbound network connections (implies -n, disables -V and --webhook)
+        ${YELLOW}    ~/.vipera.conf${BLUE} User config file: set OFFLINE_MODE=1, NO_COLOR=1, REUSE_CACHE=1, SECTION_TIMEOUT=N$NC"
 # Carregar arquivo de configuração do usuário (~/.vipera.conf)
 _vipera_conf="${HOME:-/root}/.vipera.conf"
 if [ -f "$_vipera_conf" ] && [ -r "$_vipera_conf" ]; then
@@ -172,7 +179,9 @@ for _prearg in "$@"; do
       [ -L "$CHECKPOINT_FILE" ] && { echo "ERROR: --checkpoint must not be a symlink" >&2; exit 1; };;
     --reuse-cache) REUSE_CACHE="1";;
     --section-timeout=*) _st_val="${_prearg#--section-timeout=}"; case "$_st_val" in ''|*[!0-9]*) ;; *) SECTION_TIMEOUT="$_st_val";; esac;;
-    --sarif=*) OUTPUT_SARIF_FILE="${_prearg#--sarif=}";;
+    --sarif=*) OUTPUT_SARIF_FILE="${_prearg#--sarif=}"
+      case "$OUTPUT_SARIF_FILE" in /*) ;; *) echo "ERROR: --sarif must be an absolute path" >&2; exit 1;; esac
+      [ -L "$OUTPUT_SARIF_FILE" ] && { echo "ERROR: --sarif must not be a symlink" >&2; exit 1; };;
     --fail-score=*) _fs_val="${_prearg#--fail-score=}"; case "$_fs_val" in ''|*[!0-9]*) ;; *) FAIL_SCORE="$_fs_val";; esac;;
     --webhook=*) WEBHOOK_URL="${_prearg#--webhook=}"
       case "$WEBHOOK_URL" in https://*|http://*) ;; *) echo "ERROR: --webhook must start with http:// or https://" >&2; exit 1;; esac;;
@@ -8495,6 +8504,25 @@ if [ "$docker_overlay_candidates" ]; then
     print_list "Traversable Docker overlay roots (review candidate; mount lacks nosuid/noexec):\n"$NC
     printf '%s\n' "$docker_overlay_candidates"
     print_list "Requires a root-owned SetUID file, compatible rootful/userns mapping, and effective execution policy; newer daemon versions may leave old container permissions until restart. No file search was run.\n"$NC
+fi
+# Podman rootless: containers sem root podem escapar via namespace misconfiguration
+if command -v podman >/dev/null 2>&1; then
+  _podman_rootless=$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)
+  if [ "$_podman_rootless" = "true" ]; then
+    _podman_caps=$(podman info --format '{{.Host.Security.Capabilities}}' 2>/dev/null)
+    extra_warn "Podman rootless ativo -- verifique namespace escape via newuidmap/newgidmap"
+    if printf '%s' "${_podman_caps:-}" | grep -qiE "cap_sys_admin|cap_net_admin|cap_sys_ptrace"; then
+      extra_hit "Podman rootless com capabilities perigosas: $_podman_caps"
+    fi
+    # Containers rootless em execução com --privileged ou --cap-add
+    podman ps --format '{{.Names}} {{.Command}}' 2>/dev/null | while IFS= read -r _pc; do
+      _pname=$(printf '%s' "$_pc" | awk '{print $1}')
+      _pinspect=$(podman inspect "$_pname" 2>/dev/null)
+      if printf '%s' "$_pinspect" | grep -q '"Privileged": true'; then
+        extra_hit "Container podman rootless privilegiado: $_pname -- escape possivel"
+      fi
+    done
+  fi
 fi
 print_list "Any running containers? ........ "$NC
 # Get counts of running containers for each platform
@@ -25480,10 +25508,25 @@ if command -v showmount >/dev/null 2>&1; then
 fi
 
 # ── Cron Avançado ────────────────────────────────────────
-print_2title "Cron -- Scripts Chamados Graváveis"
+print_2title "Cron -- Scripts Chamados Graváveis" "T1053.003"
 grep -hE "^[^#].*/" /etc/cron* /var/spool/cron/crontabs/* 2>/dev/null | \
   grep -oE "/[a-zA-Z0-9/_.-]+" | sort -u | while IFS= read -r script; do
   [ -f "$script" ] && [ -w "$script" ] && extra_hit "Script cron gravavel: $script"
+done
+# Verificar se PATH= no crontab de root inclui diretórios graváveis
+print_2title "Cron -- PATH gravavel no crontab de root" "T1053.003,T1574.007"
+for _crontab_f in /etc/crontab /var/spool/cron/crontabs/root; do
+  [ -f "$_crontab_f" ] || continue
+  _cron_path=$(grep -E "^PATH=" "$_crontab_f" 2>/dev/null | head -1 | cut -d= -f2-)
+  [ -z "$_cron_path" ] && continue
+  IFS=: ; for _cdir in $_cron_path; do
+    unset IFS
+    [ -z "$_cdir" ] && continue
+    if [ -d "$_cdir" ] && [ -w "$_cdir" ]; then
+      extra_hit "Diretorio gravavel no PATH do crontab root ($_crontab_f): $_cdir -- PATH hijack possivel"
+    fi
+  done
+  unset IFS
 done
 
 # ── SUID Incomum ─────────────────────────────────────────
@@ -25896,7 +25939,14 @@ done
 
 extra_info "SSH agent sockets expostos:"
 find /tmp /run -name "agent.*" -o -name "ssh-*" 2>/dev/null | while IFS= read -r s; do
-  [ -S "$s" ] && extra_hit "SSH agent socket: $s ($(ls -la "$s"))"
+  [ -S "$s" ] || continue
+  _sock_owner=$(stat -c '%U' "$s" 2>/dev/null)
+  _sock_perm=$(stat -c '%a' "$s" 2>/dev/null)
+  extra_hit "SSH agent socket: $s owner=$_sock_owner perms=$_sock_perm"
+  # Hijack: socket de outro usuário mas acessível (srw-rw---- ou srw-rw-rw-)
+  if [ "$_sock_owner" != "$USER" ] && [ -w "$s" ]; then
+    extra_hit "SSH agent socket hijackable: $_sock owner=$_sock_owner -- SSH_AUTH_SOCK=$s ssh-add -l"
+  fi
 done
 
 if [ -n "$SSH_AUTH_SOCK" ]; then
@@ -27411,7 +27461,10 @@ printf "${BOLD}${BLUE}╚══════════════════�
 printf "\n"
 
 # ── Webhook (--webhook=<url>) ────────────────────────────
-if [ -n "$WEBHOOK_URL" ] && [ -n "$OUTPUT_JSON_FILE" ] && [ -f "$OUTPUT_JSON_FILE" ]; then
+if [ -n "$WEBHOOK_URL" ] && [ -n "$OFFLINE_MODE" ]; then
+  printf "${YELLOW}[!] --webhook ignorado: modo --offline ativo${NC}\n" >&2
+fi
+if [ -n "$WEBHOOK_URL" ] && [ -z "$OFFLINE_MODE" ] && [ -n "$OUTPUT_JSON_FILE" ] && [ -f "$OUTPUT_JSON_FILE" ]; then
   printf "\n${BLUE}[i] Enviando resultado para webhook: %s${NC}\n" "$WEBHOOK_URL"
   if command -v curl >/dev/null 2>&1; then
     curl -s -X POST -H "Content-Type: application/json" \

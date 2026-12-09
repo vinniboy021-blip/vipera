@@ -283,6 +283,171 @@ test_flags() {
   fi
 }
 
+test_new_flags() {
+  header "Testes de Novas Flags (sarif, fail-score, webhook, offline)"
+  local container="lpe_misc"
+
+  # --sarif: deve gerar arquivo com estrutura SARIF 2.1.0
+  info "Testando --sarif (geração de SARIF 2.1.0)..."
+  docker exec "$container" bash /opt/vipera.sh -s -N --sarif=/tmp/vipera_test.sarif 2>/dev/null || true
+  local sarif_size
+  sarif_size=$(docker exec "$container" wc -c < /tmp/vipera_test.sarif 2>/dev/null || echo 0)
+  if [ "$sarif_size" -gt 100 ]; then
+    pass "--sarif gerou arquivo ($sarif_size bytes)"
+    if docker exec "$container" grep -q '"version": "2.1.0"' /tmp/vipera_test.sarif 2>/dev/null; then
+      pass "--sarif contém versão SARIF 2.1.0"
+    else
+      fail "--sarif não contém '\"version\": \"2.1.0\"' esperado"
+    fi
+    if docker exec "$container" grep -q '"runs"' /tmp/vipera_test.sarif 2>/dev/null; then
+      pass "--sarif contém campo 'runs'"
+    else
+      fail "--sarif não contém campo 'runs'"
+    fi
+  else
+    fail "--sarif não gerou arquivo ou arquivo vazio"
+  fi
+
+  # --sarif com path relativo deve ser rejeitado
+  info "Testando --sarif com path relativo (deve falhar)..."
+  local sarif_err
+  sarif_err=$(docker exec "$container" bash /opt/vipera.sh -s -N --sarif=relative/path.sarif 2>&1 | head -5 || true)
+  if printf '%s' "$sarif_err" | grep -qi "absolut\|invalid\|erro\|error"; then
+    pass "--sarif rejeita path relativo corretamente"
+  else
+    warn "--sarif com path relativo não produziu erro explícito (verificar validação)"
+  fi
+
+  # --fail-score: sai com código 1 se score >= threshold baixo
+  info "Testando --fail-score=1 (deve sair com código 1 se houver qualquer finding)..."
+  docker exec "$container" bash /opt/vipera.sh -s -N -j /tmp/vipera_fs_test.json --fail-score=1 2>/dev/null
+  local fs_exit=$?
+  if [ "$fs_exit" -ne 0 ]; then
+    pass "--fail-score=1 saiu com código $fs_exit (score >= 1 detectado)"
+  else
+    warn "--fail-score=1 saiu com 0 — container pode ter score 0 (aceitável)"
+  fi
+
+  # --fail-score com valor alto: deve sair com 0
+  info "Testando --fail-score=9999 (deve sair com código 0)..."
+  docker exec "$container" bash /opt/vipera.sh -s -N -j /tmp/vipera_fs_high.json --fail-score=9999 2>/dev/null
+  local fs_high_exit=$?
+  if [ "$fs_high_exit" -eq 0 ]; then
+    pass "--fail-score=9999 saiu com 0 (score < 9999)"
+  else
+    fail "--fail-score=9999 saiu com $fs_high_exit inesperadamente"
+  fi
+
+  # --webhook + --offline: webhook deve ser bloqueado
+  info "Testando --webhook bloqueado por --offline..."
+  local webhook_out
+  webhook_out=$(docker exec "$container" bash /opt/vipera.sh -s -N \
+    -j /tmp/vipera_wh_test.json \
+    --offline \
+    --webhook=https://hooks.example.com/test 2>&1 | grep -i "webhook\|offline\|bloqueado\|blocked" | head -3 || true)
+  if [ -n "$webhook_out" ]; then
+    pass "--webhook bloqueado por --offline: $webhook_out"
+  else
+    warn "--webhook + --offline não gerou mensagem de bloqueio explícita (verificar guard)"
+  fi
+
+  # ~/.vipera.conf: carregar NO_COLOR sem flag -N
+  info "Testando ~/.vipera.conf com NO_COLOR=1..."
+  docker exec "$container" bash -c 'printf "NO_COLOR=1\n" > ~/.vipera.conf && chmod 600 ~/.vipera.conf'
+  local conf_out
+  conf_out=$(docker exec "$container" bash /opt/vipera.sh -s 2>/dev/null | head -50 || true)
+  if ! printf '%s' "$conf_out" | grep -qE '\x1B\['; then
+    pass "~/.vipera.conf NO_COLOR=1 removeu ANSI sem flag -N"
+  else
+    warn "~/.vipera.conf NO_COLOR=1 — cores ainda presentes (pode ser versão sem conf loader)"
+  fi
+  # Limpar conf de teste
+  docker exec "$container" rm -f ~/.vipera.conf 2>/dev/null || true
+
+  # ~/.vipera.conf com permissão world-writable deve ser ignorado
+  info "Testando ~/.vipera.conf world-writable (deve ser ignorado por segurança)..."
+  docker exec "$container" bash -c 'printf "NO_COLOR=1\n" > ~/.vipera.conf && chmod 666 ~/.vipera.conf'
+  local insecure_out
+  insecure_out=$(docker exec "$container" bash /opt/vipera.sh -s 2>&1 | head -20 || true)
+  if printf '%s' "$insecure_out" | grep -qi "conf\|permiss\|insegur\|world"; then
+    pass "~/.vipera.conf world-writable gerou aviso de segurança"
+  else
+    warn "~/.vipera.conf world-writable não gerou aviso (verificar validação de permissão)"
+  fi
+  docker exec "$container" rm -f ~/.vipera.conf 2>/dev/null || true
+}
+
+test_new_detections() {
+  header "Testes de Novas Detecções"
+
+  # NFS no_root_squash via container misc (que tem /etc/exports se configurado)
+  info "Testando detecção NFS no_root_squash..."
+  local misc_out="$RESULTS_DIR/misc.txt"
+  if [ -f "$misc_out" ]; then
+    # O container misc não tem NFS — verificar que não produz falso positivo
+    if ! grep -qi "no_root_squash" "$misc_out" 2>/dev/null; then
+      pass "Sem falso positivo NFS no container misc"
+    else
+      warn "NFS no_root_squash apareceu no misc — verificar se é falso positivo"
+    fi
+  else
+    warn "Output misc.txt não disponível para verificação NFS"
+  fi
+
+  # Cron PATH hijack via container cron
+  info "Testando detecção cron PATH hijack..."
+  local cron_out="$RESULTS_DIR/cron.txt"
+  if [ -f "$cron_out" ]; then
+    if grep -qi "PATH.*crontab\|crontab.*PATH\|PATH.*hijack\|writable.*PATH" "$cron_out" 2>/dev/null; then
+      pass "Cron PATH hijack detectado no container cron"
+    else
+      warn "Cron PATH hijack não detectado no output cron.txt (pode não estar configurado no container)"
+    fi
+  else
+    warn "Output cron.txt não disponível para verificação PATH hijack"
+  fi
+
+  # SSH agent socket hijacking: verificar no container misc
+  info "Testando detecção SSH agent socket hijack..."
+  local misc_container="lpe_misc"
+  docker exec "$misc_container" bash -c '
+    mkdir -p /tmp/ssh_test
+    touch /tmp/ssh_test/agent.1234
+    chmod 777 /tmp/ssh_test/agent.1234
+    chown root /tmp/ssh_test/agent.1234
+  ' 2>/dev/null || true
+  local agent_out
+  agent_out=$(docker exec "$misc_container" bash /opt/vipera.sh -s -N 2>/dev/null | grep -i "ssh.*agent\|agent.*socket\|agent.*hijack" | head -3 || true)
+  if [ -n "$agent_out" ]; then
+    pass "SSH agent socket hijack detectado: $agent_out"
+  else
+    warn "SSH agent socket hijack não detectado (pode precisar de ambiente específico)"
+  fi
+
+  # AppArmor complain mode: verificar que não produz falso positivo em container sem AppArmor
+  info "Testando AppArmor sem falso positivo..."
+  local cap_out="$RESULTS_DIR/capabilities.txt"
+  if [ -f "$cap_out" ]; then
+    if grep -qi "apparmor.*complain\|complain.*mode" "$cap_out" 2>/dev/null; then
+      warn "AppArmor complain apareceu no capabilities — verificar se é falso positivo"
+    else
+      pass "Sem falso positivo AppArmor complain no container capabilities"
+    fi
+  else
+    warn "Output capabilities.txt não disponível para verificação AppArmor"
+  fi
+
+  # Podman rootless: verificar sem falso positivo (containers não têm podman)
+  info "Testando Podman rootless sem falso positivo..."
+  if [ -f "$misc_out" ]; then
+    if grep -qi "podman.*rootless\|rootless.*podman" "$misc_out" 2>/dev/null; then
+      warn "Podman rootless apareceu no misc — verificar se é falso positivo"
+    else
+      pass "Sem falso positivo Podman rootless no container misc"
+    fi
+  fi
+}
+
 # =============================================================
 #  RUNNER PRINCIPAL
 # =============================================================
@@ -332,6 +497,20 @@ main() {
     else
       start_target "misc" && test_flags
     fi
+  fi
+
+  # Testes de novas flags (sarif, fail-score, webhook, offline, ~/.vipera.conf)
+  if [ "$TARGET_FILTER" = "all" ] || [ "$TARGET_FILTER" = "new_flags" ]; then
+    if docker ps | grep -q "lpe_misc"; then
+      test_new_flags
+    else
+      start_target "misc" && test_new_flags
+    fi
+  fi
+
+  # Testes de novas detecções (NFS, cron PATH, SSH agent, AppArmor, Podman)
+  if [ "$TARGET_FILTER" = "all" ] || [ "$TARGET_FILTER" = "new_detections" ]; then
+    test_new_detections
   fi
 
   # Testes de falsos positivos

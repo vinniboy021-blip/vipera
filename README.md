@@ -94,11 +94,14 @@ bash vipera.sh -a
 | Flag | Descrição |
 |------|-----------|
 | `--version` | Exibe versão e sai |
-| `--offline` | Desabilita todo tráfego de rede externo (implica `-n`, desabilita `-V`) |
+| `--offline` | Desabilita todo tráfego externo (implica `-n`, desabilita `-V` e `--webhook`) |
 | `--resume` | Pula seções já concluídas (requer `--checkpoint`) |
-| `--checkpoint=<arquivo>` | Arquivo para registrar/ler seções concluídas |
-| `--reuse-cache` | Reusa o cache de `find` de uma execução anterior (acelera varreduras repetidas) |
+| `--checkpoint=<arquivo>` | Arquivo para registrar/ler seções concluídas (path absoluto, sem symlinks) |
+| `--reuse-cache` | Reusa cache de `find` de execução anterior (acelera varreduras repetidas) |
 | `--section-timeout=<seg>` | Timeout por seção em segundos (padrão: 300, intervalo: 10–3600) |
+| `--sarif=<arquivo>` | Gera relatório SARIF 2.1.0 (compatível com GitHub Code Scanning) |
+| `--fail-score=<N>` | Sai com código 1 se score final ≥ N (gate para CI/CD) |
+| `--webhook=<url>` | Envia JSON de resultados via POST ao final (requer `-j`; bloqueado por `--offline`) |
 
 ---
 
@@ -166,6 +169,40 @@ bash vipera.sh -j /tmp/baseline.json
 bash vipera.sh -j /tmp/atual.json -b /tmp/baseline.json
 ```
 
+### SARIF (`--sarif`)
+
+```bash
+bash vipera.sh --sarif=/tmp/results.sarif
+# Importar no GitHub: Security > Code scanning > Upload SARIF file
+```
+
+### CI/CD com gate de score (`--fail-score`)
+
+```bash
+# Pipeline falha se score >= 15
+bash vipera.sh -j /tmp/hits.json --fail-score=15 || exit 1
+```
+
+### Arquivo de configuração (`~/.vipera.conf`)
+
+```ini
+# ~/.vipera.conf — opções padrão persistidas
+OFFLINE_MODE=1
+NO_COLOR=1
+SECTION_TIMEOUT=120
+REUSE_CACHE=1
+```
+
+> O arquivo deve ser de propriedade do usuário atual e não pode ser gravável por outros (`chmod 600 ~/.vipera.conf`).
+
+### Webhook (`--webhook`)
+
+```bash
+# Enviar resultado para Slack (requer -j)
+bash vipera.sh -j /tmp/hits.json --webhook=https://hooks.slack.com/services/...
+# Bloqueado automaticamente se --offline estiver ativo
+```
+
 Saída:
 ```
 [i] Diff vs baseline /tmp/baseline.json:
@@ -218,6 +255,14 @@ Além das verificações padrão, a ferramenta inclui:
 - **Variáveis de ambiente com alta entropia de Shannon** — possíveis segredos/tokens não catalogados
 - **Interpretadores com capabilities perigosas** (`cap_setuid`, `cap_net_raw`, `=ep`) via cross-reference GTFObins
 - **Diretórios graváveis em `ld.so.conf`** — permite LD_PRELOAD hijack em binários SUID
+- **NFS `no_root_squash`/`no_all_squash`/`*(rw)`** e shares ativos via `showmount -e`
+- **ACLs perigosas** em `/etc/shadow`, `/etc/sudoers`, `/root/.ssh/authorized_keys`
+- **AppArmor em modo complain** (não enforce) e **domínios SELinux permissivos individuais**
+- **D-Bus policies** sem restrição de usuário (`context="default"` + `<allow>`)
+- **Systemd user unit dirs graváveis** (`~/.config/systemd/user/`, `/etc/systemd/user/`)
+- **SSH agent socket hijacking** — sockets de outros usuários com permissão de escrita
+- **Podman rootless** com capabilities perigosas ou containers privilegiados
+- **PATH gravável no crontab de root** — hijack via diretório acessível ao usuário atual
 
 ---
 
