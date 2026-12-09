@@ -87,7 +87,9 @@ NOT_CHECK_EXTERNAL_HOSTNAME=""
 ONLINE_VULN_CHECKS=""
 THREADS="$( ( (grep -c processor /proc/cpuinfo 2>/dev/null) || ( (command -v lscpu >/dev/null 2>&1) && (lscpu | grep '^CPU(s):' | awk '{print $2}')) || sysctl -n hw.ncpu 2>/dev/null || echo -n 2) | tr -d "\n")"
 [ "$THREADS" -eq "$THREADS" ] 2>/dev/null && : || THREADS="2" #If THREADS is not a number, put number 2
-SECTION_TIMEOUT=${SECTION_TIMEOUT:-300}
+case "${SECTION_TIMEOUT:-300}" in ''|*[!0-9]*) SECTION_TIMEOUT=300;; *) SECTION_TIMEOUT="${SECTION_TIMEOUT:-300}";; esac
+[ "$SECTION_TIMEOUT" -lt 10 ]   && SECTION_TIMEOUT=300
+[ "$SECTION_TIMEOUT" -gt 3600 ] && SECTION_TIMEOUT=3600
 REUSE_CACHE=""
 [ "$THREADS" -lt 1 ] 2>/dev/null && THREADS="2" #If THREADS is 0 or negative, put number 2 (avoids division-by-zero in eval_bckgrd)
 # Threads para operações lentas (find em disco inteiro, brute-force) — máx metade dos threads globais, mínimo 1
@@ -139,9 +141,12 @@ for _prearg in "$@"; do
     --version) printf "%s version %s\n" "$0" "$VERSION"; exit 0;;
     --offline) OFFLINE_MODE="1"; NOT_CHECK_EXTERNAL_HOSTNAME="1"; ONLINE_VULN_CHECKS="";;
     --resume) RESUME_MODE="1";;
-    --checkpoint=*) CHECKPOINT_FILE="${_prearg#--checkpoint=}";;
+    --checkpoint=*) CHECKPOINT_FILE="${_prearg#--checkpoint=}"
+      case "$CHECKPOINT_FILE" in /*) ;; *) echo "ERROR: --checkpoint must be an absolute path" >&2; exit 1;; esac
+      [ -L "$CHECKPOINT_FILE" ] && { echo "ERROR: --checkpoint must not be a symlink" >&2; exit 1; };;
     --reuse-cache) REUSE_CACHE="1";;
-    --section-timeout=*) SECTION_TIMEOUT="${_prearg#--section-timeout=}";;
+    --section-timeout=*) _st_val="${_prearg#--section-timeout=}"; case "$_st_val" in ''|*[!0-9]*) ;; *) SECTION_TIMEOUT="$_st_val";; esac;;
+
     --) break;;
   esac
 done
@@ -909,7 +914,12 @@ if [ "$SEARCH_IN_FOLDER" ]; then
   _cache_reuse=""
   if [ -n "$REUSE_CACHE" ]; then
     for _ec in "${TMPDIR:-/tmp}"/vipera-finds.*; do
-      [ -d "$_ec" ] && FIND_CACHE_DIR="$_ec" && _cache_reuse="1" && break
+      [ -d "$_ec" ] || continue
+      _ec_owner=$(stat -c '%u' "$_ec" 2>/dev/null)
+      [ "$_ec_owner" = "$(id -u)" ] || continue
+      _ec_mode=$(stat -c '%a' "$_ec" 2>/dev/null)
+      case "$_ec_mode" in *2|*3|*6|*7) continue ;; esac
+      FIND_CACHE_DIR="$_ec" && _cache_reuse="1" && break
     done
   fi
   if [ -z "$_cache_reuse" ]; then
@@ -937,7 +947,12 @@ if [ "$find_cache_required" ] && ! [ "$SEARCH_IN_FOLDER" ]; then
   _cache_reuse=""
   if [ -n "$REUSE_CACHE" ]; then
     for _ec in "${TMPDIR:-/tmp}"/vipera-finds.*; do
-      [ -d "$_ec" ] && FIND_CACHE_DIR="$_ec" && _cache_reuse="1" && break
+      [ -d "$_ec" ] || continue
+      _ec_owner=$(stat -c '%u' "$_ec" 2>/dev/null)
+      [ "$_ec_owner" = "$(id -u)" ] || continue
+      _ec_mode=$(stat -c '%a' "$_ec" 2>/dev/null)
+      case "$_ec_mode" in *2|*3|*6|*7) continue ;; esac
+      FIND_CACHE_DIR="$_ec" && _cache_reuse="1" && break
     done
   fi
   if [ -z "$_cache_reuse" ]; then
