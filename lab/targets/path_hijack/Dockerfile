@@ -1,3 +1,6 @@
+# INTENTIONAL MISCONFIGURATION: This container is a PATH hijack training target.
+# /opt/tools is world-writable and placed first in PATH; the SUID binary calls
+# 'ps' without an absolute path. DO NOT deploy outside an isolated lab environment.
 FROM debian:12-slim
 RUN apt-get update -qq && apt-get install -y --no-install-recommends bash procps 2>/dev/null && rm -rf /var/lib/apt/lists/*
 RUN useradd -m ctf && \

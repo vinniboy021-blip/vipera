@@ -874,6 +874,7 @@ if [ "$SEARCH_IN_FOLDER" ]; then
   FIND_DIR_CUSTOM=$(cat "$FIND_CACHE_DIR/FIND_DIR_CUSTOM" 2>/dev/null)
   FIND_CUSTOM=$(cat "$FIND_CACHE_DIR/FIND_CUSTOM" 2>/dev/null)
   rm -rf "$FIND_CACHE_DIR"
+  trap '_vipera_cleanup' EXIT INT TERM HUP
   wait # Always wait at the end
   CONT_THREADS=0 #Reset the threads counter
 else
@@ -979,6 +980,7 @@ if [ "$find_cache_required" ] && ! [ "$SEARCH_IN_FOLDER" ]; then
   FIND_USR=$(cat "$FIND_CACHE_DIR/FIND_USR" 2>/dev/null)
   FIND_VAR=$(cat "$FIND_CACHE_DIR/FIND_VAR" 2>/dev/null)
   rm -rf "$FIND_CACHE_DIR"
+  trap '_vipera_cleanup' EXIT INT TERM HUP
   wait # Always wait at the end
   CONT_THREADS=0 #Reset the threads counter
 fi
@@ -5123,7 +5125,8 @@ checkProcSysBreakouts(){
     release_agent_breakout1="No"
   fi
   release_agent_breakout2="No"
-  _cg_tmp=$(mktemp -d /tmp/.lpe_cgroup_XXXXXX 2>/dev/null || mktemp -d)
+  _cg_tmp=$(mktemp -d "${TMPDIR:-/tmp}/.lpe_cgroup_XXXXXX" 2>/dev/null || mktemp -d)
+  _vipera_register_tmp "$_cg_tmp"
   mount -t cgroup -o memory cgroup "$_cg_tmp" 2>/dev/null
   if [ $? -eq 0 ]; then
     release_agent_breakout2="Yes"
@@ -6012,6 +6015,7 @@ check_pg_basebackup_boundary() {
 }
 
 check_tcp_80(){
+  [ "$OFFLINE_MODE" ] && return
   local TIMEOUT_INTERNET_SECONDS_80=$1
   if ! [ -f "/bin/bash" ]; then
     echo "  /bin/bash not found"
@@ -6051,6 +6055,7 @@ check_tcp_443_bin () {
 }
 
 check_icmp(){
+  [ "$OFFLINE_MODE" ] && return
   local TIMEOUT_INTERNET_SECONDS_ICMP=$1
   if ! [ "$(command -v ping 2>/dev/null || echo -n '')" ]; then
     echo "  ping not found"
@@ -6062,7 +6067,10 @@ check_icmp(){
 }
 
 vipera_json_escape(){
-  printf "%s" "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/ /g'
+  printf "%s" "$1" | \
+    sed 's/\x1B\[[0-9;]*[mKHfJsu]//g' | \
+    LC_ALL=C tr -d '\000-\010\013-\037\177' | \
+    sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g'
 }
 vipera_os_release_field(){
   [ -r /etc/os-release ] || return
@@ -6350,6 +6358,7 @@ check_tcp_443(){
 }
 
 check_dns(){
+  [ "$OFFLINE_MODE" ] && return
   local TIMEOUT_INTERNET_SECONDS_DNS=$1
   if ! [ -f "/bin/bash" ]; then
     echo "  /bin/bash not found"
@@ -26482,13 +26491,13 @@ h1{color:#00ff88}h2{color:#7ec8e3;border-bottom:1px solid #333;padding-bottom:.3
 <h2>Hits</h2>
 HTMLEOF
   while IFS= read -r _raw_hit; do
-    _hs=$(printf '%s' "$_raw_hit" | cut -f1 | sed 's/</\&lt;/g; s/>/\&gt;/g')
-    _hm=$(printf '%s' "$_raw_hit" | cut -f2- | sed 's/</\&lt;/g; s/>/\&gt;/g')
+    _hs=$(printf '%s' "$_raw_hit" | cut -f1 | sed 's/\x1B\[[0-9;]*[mKHfJsu]//g; s/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
+    _hm=$(printf '%s' "$_raw_hit" | cut -f2- | sed 's/\x1B\[[0-9;]*[mKHfJsu]//g; s/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
     printf '<div class="hit"><span class="section-label">[%s]</span>%s</div>\n' "$_hs" "$_hm" >> "$OUTPUT_HTML_FILE"
   done < "$HITS_FILE"
   printf '<h2>Score — Contribuições</h2>\n' >> "$OUTPUT_HTML_FILE"
   while IFS= read -r r; do
-    _re=$(printf '%s' "$r" | sed 's/</\&lt;/g; s/>/\&gt;/g')
+    _re=$(printf '%s' "$r" | sed 's/\x1B\[[0-9;]*[mKHfJsu]//g; s/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
     printf '<div class="reason">%s</div>\n' "$_re" >> "$OUTPUT_HTML_FILE"
   done < "$SC_REASONS_FILE"
   printf '</body></html>\n' >> "$OUTPUT_HTML_FILE"
