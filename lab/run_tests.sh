@@ -179,6 +179,36 @@ test_misc() {
   assert_contains "$out" "pts|SCORE|score" "Sumário exibe pontuação"
 }
 
+test_capabilities() {
+  header "TARGET: Capabilities Perigosas"
+  local out
+  out=$(run_vipera "capabilities")
+
+  assert_contains "$out" "cap_net_raw|NET_RAW|net_raw" "Detecta cap_net_raw no container"
+  assert_contains "$out" "cap_sys_ptrace|SYS_PTRACE|sys_ptrace|ptrace" "Detecta cap_sys_ptrace no container"
+  assert_contains "$out" "capabilit|capacidade|CAP_" "Reporta seção de capabilities"
+}
+
+test_path_hijack() {
+  header "TARGET: PATH Hijack / SUID sem caminho absoluto"
+  local out
+  out=$(run_vipera "path_hijack")
+
+  assert_contains "$out" "status_check.*suid|suid.*status_check|4755.*status_check|status_check.*4755" "Detecta status_check com SUID"
+  assert_contains "$out" "PATH.*hijack|hijack.*PATH|PATH.*gravav|gravav.*PATH|/opt/tools" "Detecta PATH hijack ou diretório gravável no PATH"
+  assert_contains "$out" "suid|SUID" "Reporta seção SUID"
+}
+
+test_container_escape() {
+  header "TARGET: Container Escape via docker.sock"
+  local out
+  out=$(run_vipera "container_escape")
+
+  assert_contains "$out" "docker\.sock|docker.*socket|/var/run/docker" "Detecta docker.sock montado"
+  assert_contains "$out" "privileged|CAP_SYS_ADMIN|sys_admin" "Detecta container privilegiado"
+  assert_contains "$out" "docker|container|\.dockerenv" "Detecta ambiente container"
+}
+
 # =============================================================
 #  TESTE DE FALSOS POSITIVOS (sistema limpo)
 # =============================================================
@@ -274,7 +304,7 @@ main() {
   printf "  Target: ${YELLOW}%s${NC}  |  Rebuild: ${YELLOW}%s${NC}  |  Fast: ${YELLOW}%s${NC}\n\n" \
     "$TARGET_FILTER" "$([ $REBUILD -eq 1 ] && echo sim || echo não)" "$([ -n "$FAST_MODE" ] && echo sim || echo não)"
 
-  local targets="suid sudo cron secrets kernel misc"
+  local targets="suid sudo cron secrets kernel misc capabilities path_hijack container_escape"
 
   # Build inicial (só se --rebuild)
   if [ "$REBUILD" = "1" ]; then

@@ -2,6 +2,13 @@
 # Match /bin/sh behavior when the script is explicitly run with zsh.
 if command -v emulate >/dev/null 2>&1; then emulate sh; fi
 VERSION="ng"
+# Registro global de arquivos temporários para limpeza no EXIT/INT/TERM
+_VIPERA_TMPFILES=""
+_vipera_register_tmp() { _VIPERA_TMPFILES="$_VIPERA_TMPFILES $1"; }
+_vipera_cleanup() {
+  for _t in $_VIPERA_TMPFILES; do rm -rf "$_t" 2>/dev/null; done
+}
+trap '_vipera_cleanup' EXIT INT TERM HUP
 ADVISORY="This script should be used for authorized penetration testing and/or educational purposes only. Any misuse of this software will not be the responsibility of the author or of any other collaborator. Use it at your own computers and/or with the computer owner's permission."
 ###########################################
 #-------) Checks pre-everything (---------#
@@ -65,6 +72,7 @@ NOCOLOR=""
 OUTPUT_FILE=""
 OUTPUT_JSON=""
 OUTPUT_JSON_FILE=""
+OUTPUT_HTML_FILE=""
 DEBUG=""
 AUTO_NETWORK_SCAN=""
 EXTRA_CHECKS=""
@@ -75,6 +83,8 @@ ONLINE_VULN_CHECKS=""
 THREADS="$( ( (grep -c processor /proc/cpuinfo 2>/dev/null) || ( (command -v lscpu >/dev/null 2>&1) && (lscpu | grep '^CPU(s):' | awk '{print $2}')) || sysctl -n hw.ncpu 2>/dev/null || echo -n 2) | tr -d "\n")"
 [ "$THREADS" -eq "$THREADS" ] 2>/dev/null && : || THREADS="2" #If THREADS is not a number, put number 2
 [ "$THREADS" -lt 1 ] 2>/dev/null && THREADS="2" #If THREADS is 0 or negative, put number 2 (avoids division-by-zero in eval_bckgrd)
+# Threads para operações lentas (find em disco inteiro, brute-force) — máx metade dos threads globais, mínimo 1
+THREADS_SLOW=$(( THREADS / 2 )); [ "$THREADS_SLOW" -lt 1 ] && THREADS_SLOW=1
 HELP=$GREEN"Enumerate and search Privilege Escalation vectors.
 ${NC}This tool enum and search possible misconfigurations$DG (known vulns, user, processes and file permissions, special file permissions, readable/writable files, bruteforce other users(top1000pwds), passwords...)$NC inside the host and highlight possible misconfigurations with colors.
       ${GREEN}  Checks:
@@ -107,8 +117,20 @@ ${NC}This tool enum and search possible misconfigurations$DG (known vulns, user,
         ${YELLOW}    -N${BLUE} Do not use colours (also respects NO_COLOR env var)
         ${YELLOW}    -R <file>${BLUE} Save output to file without ANSI color codes (useful for reporting)
         ${YELLOW}    -j <file>${BLUE} Save hits/score/reasons as JSON to the given file
-        ${YELLOW}    -z <N>${BLUE} Set number of threads for background checks (default: auto-detected CPU count, fallback: 2; must be >= 1)$NC"
-while getopts ":h?asd:p:i:P:qno:T:LMwNDterVf:F:z:R:j:" opt; do
+        ${YELLOW}    -H <file>${BLUE} Save hits/score/reasons as a self-contained HTML report
+        ${YELLOW}    -z <N>${BLUE} Set number of threads for background checks (default: auto-detected CPU count, fallback: 2; must be >= 1)
+        ${YELLOW}    --version${BLUE} Print version and exit
+        ${YELLOW}    --offline${BLUE} Disable all outbound network connections (implies -n, disables -V)$NC"
+# Pré-processar flags longas antes do getopts (que só suporta flags curtas)
+OFFLINE_MODE=""
+for _prearg in "$@"; do
+  case "$_prearg" in
+    --version) printf "%s version %s\n" "$0" "$VERSION"; exit 0;;
+    --offline) OFFLINE_MODE="1"; NOT_CHECK_EXTERNAL_HOSTNAME="1"; ONLINE_VULN_CHECKS="";;
+    --) break;;
+  esac
+done
+while getopts ":h?asd:p:i:P:qno:T:LMwNDterVf:F:z:R:j:H:" opt; do
   case "$opt" in
     h|\?) printf "%s\n\n" "$HELP$NC"; exit 0;;
     a)  FAST="";EXTRA_CHECKS="1";ONLINE_VULN_CHECKS="1";;
@@ -141,6 +163,7 @@ while getopts ":h?asd:p:i:P:qno:T:LMwNDterVf:F:z:R:j:" opt; do
     z)  if [ "$OPTARG" -eq "$OPTARG" ] 2>/dev/null && [ "$OPTARG" -ge 1 ] 2>/dev/null; then THREADS=$OPTARG; else echo "WARNING: -z requires an integer >= 1, ignoring." >&2; fi;;
     R)  OUTPUT_FILE=$OPTARG;;
     j)  OUTPUT_JSON="1"; OUTPUT_JSON_FILE=$OPTARG;;
+    H)  OUTPUT_HTML_FILE=$OPTARG;;
     :)  echo "ERROR: -$OPTARG requires an argument (e.g. -T T1082,T1552)" >&2; printf "%s\n\n" "$HELP$NC"; exit 1;;
     *)  echo "ERROR: Unknown option -$OPTARG" >&2; printf "%s\n\n" "$HELP$NC"; exit 1;;
     esac
@@ -288,6 +311,7 @@ print_2title(){
     fi
     START_T2_TIME=$(date +%s 2>/dev/null)
   fi
+  _VIPERA_SECTION="$1"
   if [ -n "$2" ]; then
     printf ${BLUE}"╔══════════╣ $GREEN$1 ${DG}($2)\n"$NC #There are 10 "═"
   else
@@ -828,6 +852,14 @@ cache_find() {
   CONT_THREADS=$((CONT_THREADS + 1))
   if [ $((CONT_THREADS % THREADS)) -eq 0 ]; then wait; fi
 }
+# cache_find_slow: igual a cache_find mas usa THREADS_SLOW (metade) para operações I/O intensivas
+cache_find_slow() {
+  cache_find_name=$1
+  shift
+  (find "$@" 2>/dev/null | sort > "$FIND_CACHE_DIR/$cache_find_name"; printf '%s' "$YELLOW. $NC" >&2) &
+  CONT_THREADS=$((CONT_THREADS + 1))
+  if [ $((CONT_THREADS % THREADS_SLOW)) -eq 0 ]; then wait; fi
+}
 find_cache_required=
 if [ "$SEARCH_IN_FOLDER" ]; then
   find_cache_required=1
@@ -836,8 +868,8 @@ if [ "$SEARCH_IN_FOLDER" ]; then
   FIND_CACHE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vipera-finds.XXXXXX") || exit 1
   trap 'rm -rf "$FIND_CACHE_DIR"' 0
   # FIND ALL KNOWN INTERESTING SOFTWARE FILES
-  cache_find FIND_DIR_CUSTOM "$SEARCH_IN_FOLDER" -type d \( -name "mysql" -o -name "ipa" -o -name ".svn" -o -name ".kube*" -o -name "cacti" -o -name "bind" -o -name "dirsrv" -o -name ".cloudflared" -o -name "system.d" -o -name ".bluemix" -o -name "rke2" -o -name "kubernetes.io" -o -name "roundcube" -o -name "ldap" -o -name "wpa_supplicant" -o -name "containerd" -o -name "kubernetes" -o -name "microk8s" -o -name "concourse-auth" -o -name "system-local.d" -o -name "etcd" -o -name "filezilla" -o -name "environments" -o -name "services" -o -name "*jenkins" -o -name "session.d" -o -name "neo4j" -o -name ".docker" -o -name ".codex" -o -name "nginx" -o -name "varnish" -o -name "ErrorRecords" -o -name "Google Cloud Directory Sync" -o -name "pam.d" -o -name "origin" -o -name "keyrings" -o -name "Google Password Sync" -o -name "net.d" -o -name "couchdb" -o -name ".password-store" -o -name "crio" -o -name "backup" -o -name "backups" -o -name ".cursor" -o -name "postfix" -o -name "system-connections" -o -name "sites-enabled" -o -name "gcloud" -o -name "apt.conf.d" -o -name "kube-proxy" -o -name "doctl" -o -name ".claude" -o -name "gh" -o -name ".irssi" -o -name ".git" -o -name "concourse-keys" -o -name "k0s" -o -name "seeddms*" -o -name ".vnc" -o -name "zabbix" -o -name "kubelet" -o -name "sentry" -o -name ".gemini" -o -name "k3s" -o -name "system-services" -o -name "logstash" -o -name "legacy_credentials" -o -name ".passpie" \)
-  cache_find FIND_CUSTOM "$SEARCH_IN_FOLDER" \( -name "openfire.script" -o -name ".pypirc" -o -name "unattended.xml" -o -name ".secrets.mkey" -o -name ".roadtools_auth" -o -name "*.sqlite" -o -name "airflow.cfg" -o -name "amportal.conf" -o -name "printers.conf" -o -name "*.socket" -o -name "buildserver.log" -o -name "*.crash" -o -name "https-xampp.conf" -o -name "*.ppk" -o -name "*.pgp" -o -name ".mylogin.cnf" -o -name "zabbix_agentd.conf" -o -name "my.cnf" -o -name "*.kdbx" -o -name "sessions-backup.dat" -o -name "*.tf" -o -name "kubelet.conf" -o -name "configuration.php" -o -name "web*.config" -o -name ".vault-token" -o -name "authentication.conf" -o -name "config.php" -o -name "jupyter-*.log" -o -name "unattend.txt" -o -name "nginx.conf" -o -name "*.tfstate" -o -name "httpd.conf" -o -name "*.rdg" -o -name "psk.txt" -o -name "credentials.tfrc.json" -o -name "db.php5" -o -name "vault-ssh-helper.hcl" -o -name "pgsql.conf" -o -name "*.crt" -o -name ".boto" -o -name ".profile" -o -name "RDCMan.settings" -o -name "secrets.yml" -o -name "*.key" -o -name "*ssh*.tgz" -o -name "*.psk" -o -name "passbolt.php" -o -name "ssh*config" -o -name "ConsoleHost_history.txt" -o -name "anaconda-ks.cfg" -o -name "settings.yaml" -o -name "debian.cnf" -o -name "ipsec.conf" -o -name "snyk.config.json" -o -name ".github" -o -name "inputs.conf" -o -name "*.pem" -o -name "*.vdi" -o -name "database.php" -o -name "ddclient.conf" -o -name "KeePass.ini" -o -name "access_tokens.json" -o -name "gitlab.rb" -o -name "SAM" -o -name ".rhosts" -o -name ".bashrc" -o -name "*credential*" -o -name ".credentials.json" -o -name "*.maintenance*" -o -name "printers.xml" -o -name "webmin.acl" -o -name "ffftp.ini" -o -name "secret.asc" -o -name "dockershim.sock" -o -name "*config*.php" -o -name "000-default.conf" -o -name "*.ftpconfig" -o -name "grafana.db" -o -name "users.conf" -o -name "filezilla.xml" -o -name "containerd.sock" -o -name "server.config.yaml" -o -name "*.keyring" -o -name ".mozilla" -o -name "msal_token_cache.json" -o -name "ftp.config" -o -name "database.js" -o -name "setupinfo" -o -name "php.ini" -o -name "rktlet.sock" -o -name "scclient.exe" -o -name "*password*" -o -name "glusterfs.ca" -o -name "protecteduserkey.bin" -o -name "rpcd" -o -name "elasticsearch.y*ml" -o -name "Dockerfile" -o -name ".sudo_as_admin_successful" -o -name "postgresql.conf" -o -name "changedetection-backup-*.zip" -o -name "service_principal_entries.bin" -o -name "rocketchat.service" -o -name "service_principal_entries.json" -o -name "appcmd.exe" -o -name "*.p12" -o -name "*.gpg" -o -name "hostapd.conf" -o -name "conf.php" -o -name "gpg-agent.conf" -o -name "*.vbox" -o -name "SecEvent.Evt" -o -name "clouds.config" -o -name "admin.conf" -o -name "rsyncd.conf" -o -name "azureProfile.json" -o -name "*id_ed25519*" -o -name "*.gnupg" -o -name "data.dat" -o -name "logins.json" -o -name "shadow.bak" -o -name "pgadmin*.db" -o -name "security.sav" -o -name "*.csr" -o -name "default.sav" -o -name "hudson.util.Secret" -o -name "atlantis.db" -o -name "*vnc*.txt" -o -name "autounattend.xml" -o -name "grafana.ini" -o -name "pswm" -o -name "plum.sqlite" -o -name "secrets.ldb" -o -name "backups" -o -name "*_history*" -o -name "system.sav" -o -name ".mcp.json" -o -name "passwd.ibd" -o -name "*.har" -o -name ".git" -o -name "sess_*" -o -name "kadm5.acl" -o -name "bitcoin.conf" -o -name "*knockd*" -o -name ".k5login" -o -name "Safari" -o -name "monitrc" -o -name "sysprep.xml" -o -name "trustdb.gpg" -o -name "FreePBX.conf" -o -name "sip.conf" -o -name "bash.exe" -o -name ".Xauthority" -o -name ".gitconfig" -o -name "*.db" -o -name ".claude.json" -o -name "msal_http_cache.bin" -o -name "password*.ibd" -o -name "gitlab.yml" -o -name "gvm-tools.conf" -o -name "*.pcap" -o -name "crontab.db" -o -name "fastcgi_params" -o -name "*.vhd" -o -name "id_ecdsa*" -o -name "state.vscdb" -o -name "zabbix.conf.php" -o -name "docker.sock" -o -name "*vnc*.xml" -o -name ".msmtprc" -o -name "msal_token_cache.bin" -o -name "*.sqlite3" -o -name "users.digest" -o -name "legacy_credentials.db" -o -name "TokenCache.dat" -o -name "pg_hba.conf" -o -name "datasources.xml" -o -name "software.sav" -o -name "*.asc" -o -name "config" -o -name "passwd" -o -name "guacamole.properties" -o -name ".ldaprc" -o -name ".plan" -o -name "server.xml" -o -name "miniserv.conf" -o -name "Ntds.dit" -o -name "kibana.y*ml" -o -name "Chrome" -o -name ".erlang.cookie" -o -name "config.xml" -o -name "Duplicati-server.sqlite" -o -name "unattend.inf" -o -name "kcpassword" -o -name "SYSTEM" -o -name "docker.socket" -o -name "environment" -o -name "AppEvent.Evt" -o -name "winscp.ini" -o -name "error.log" -o -name "*vnc*.ini" -o -name "*kubeconfig*" -o -name "krb5.conf" -o -name "index.dat" -o -name "id_dsa*" -o -name "keys.log" -o -name "FreeSSHDservice.ini" -o -name "*.keystore" -o -name "known_hosts" -o -name "secring.gpg" -o -name "TeamCity_Backup_*.zip" -o -name "zabbix_server.conf" -o -name "fat.config" -o -name "*.pub" -o -name "recentservers.xml" -o -name "service.properties" -o -name "*.viminfo" -o -name "webserver_config.py" -o -name ".htpasswd" -o -name "*ssh*.tar.gz" -o -name "crontab-ui.service" -o -name "Firefox" -o -name "glusterfs.pem" -o -name "*.der" -o -name "snmpd.conf" -o -name "*.ovpn" -o -name "settings.php" -o -name "sslkeylog.log" -o -name ".lesshst" -o -name ".pgpass" -o -name ".env*" -o -name "terraform.rc" -o -name "bootstrap-kubelet.conf" -o -name "setupinfo.bak" -o -name "credentials.db" -o -name "cloud.cfg" -o -name "access_tokens.db" -o -name "ftp.ini" -o -name "storage.php" -o -name "hosts.equiv" -o -name "unattend.xml" -o -name "log4j-core*.jar" -o -name "proxmox_backup_*.tar.gz" -o -name "Elastix.conf" -o -name "pagefile.sys" -o -name "auth.log" -o -name "config.json" -o -name "ipsec.secrets" -o -name "cesi.conf" -o -name "jetty-realm.properties" -o -name "db.php" -o -name "*.conf" -o -name "wcx_ftp.ini" -o -name "master.key" -o -name "pve-host-*.tar.gz" -o -name "*.vhdx" -o -name "server.conf" -o -name "rsyncd.secrets" -o -name ".google_authenticator" -o -name "*.service" -o -name "mosquitto.conf" -o -name "npbackup.conf" -o -name "docker-compose.yml" -o -name "vsftpd.conf" -o -name "drives.xml" -o -name "*.pcapng" -o -name "*.eap_user" -o -name "key4.db" -o -name "backup" -o -name "*.jks" -o -name "sysprep.inf" -o -name "KeePass.config*" -o -name "settings.inc.php" -o -name "racoon.conf" -o -name "AuthController.php" -o -name "pgadmin4.db" -o -name "*.timer" -o -name "sites.ini" -o -name "*.swp" -o -name "*.keytab" -o -name "nss-pgsql-root.conf" -o -name "access.log" -o -name "iis6.log" -o -name ".flyrc" -o -name "hibernate.cfg.xml" -o -name "*.cer" -o -name "accessTokens.json" -o -name "splunk.secret" -o -name ".npmrc" -o -name "pubring.kbx" -o -name "https.conf" -o -name "credentials.xml" -o -name "ws_ftp.ini" -o -name "glusterfs.key" -o -name "autologin" -o -name "buildserver.script" -o -name "tomcat-users.xml" -o -name "AzureRMContext.json" -o -name "autologin.conf" -o -name "wsl.exe" -o -name "authorized_keys" -o -name "ssh-agent.sock" -o -name "mysqld.cnf" -o -name "influxdb.conf" -o -name "*vnc*.c*nf*" -o -name "*.pfx" -o -name "google-chrome" -o -name "mariadb.cnf" -o -name "eve*.json*" -o -name "sentry.conf.py" -o -name "agent.*" -o -name "KeePass.enforced*" -o -name "ntuser.dat" -o -name "*.kdb" -o -name "aliases" -o -name "sssd.conf" -o -name "wp-config.php" -o -name "authorized_hosts" -o -name "key3.db" -o -name "krb5cc_*" -o -name ".wgetrc" -o -name "nss-pgsql.conf" -o -name "mongod*.conf" -o -name "storage.json" -o -name "modules.conf" -o -name "snyk.json" -o -name "apt.conf" -o -name "openfire.xml" -o -name "*backup*.zip" -o -name "*.psafe3" -o -name "settings" -o -name "smb.conf" -o -name "parameters.php" -o -name ".terraformrc" -o -name "supervisord.conf" -o -name "pwd.ibd" -o -name "com.operasoftware.Opera" -o -name "crio.sock" -o -name "firebase-tools.json" -o -name "frakti.sock" -o -name "rclone.conf" -o -name "exports" -o -name "*.vmdk" -o -name ".recently-used.xbel" -o -name "state.vscdb.backup" -o -name ".axelrc" -o -name "NetSetup.log" -o -name ".k5users" -o -name "sitemanager.xml" -o -name "pass.php" -o -name ".git-credentials" -o -name "api_key" -o -name "my.ini" -o -name "adc.json" -o -name "groups.xml" -o -name "creds*" -o -name "software" -o -name "scheduledtasks.xml" -o -name ".monitrc" -o -name "id_rsa*" -o -name "redis.conf" \)
+  cache_find_slow FIND_DIR_CUSTOM "$SEARCH_IN_FOLDER" -type d \( -name "mysql" -o -name "ipa" -o -name ".svn" -o -name ".kube*" -o -name "cacti" -o -name "bind" -o -name "dirsrv" -o -name ".cloudflared" -o -name "system.d" -o -name ".bluemix" -o -name "rke2" -o -name "kubernetes.io" -o -name "roundcube" -o -name "ldap" -o -name "wpa_supplicant" -o -name "containerd" -o -name "kubernetes" -o -name "microk8s" -o -name "concourse-auth" -o -name "system-local.d" -o -name "etcd" -o -name "filezilla" -o -name "environments" -o -name "services" -o -name "*jenkins" -o -name "session.d" -o -name "neo4j" -o -name ".docker" -o -name ".codex" -o -name "nginx" -o -name "varnish" -o -name "ErrorRecords" -o -name "Google Cloud Directory Sync" -o -name "pam.d" -o -name "origin" -o -name "keyrings" -o -name "Google Password Sync" -o -name "net.d" -o -name "couchdb" -o -name ".password-store" -o -name "crio" -o -name "backup" -o -name "backups" -o -name ".cursor" -o -name "postfix" -o -name "system-connections" -o -name "sites-enabled" -o -name "gcloud" -o -name "apt.conf.d" -o -name "kube-proxy" -o -name "doctl" -o -name ".claude" -o -name "gh" -o -name ".irssi" -o -name ".git" -o -name "concourse-keys" -o -name "k0s" -o -name "seeddms*" -o -name ".vnc" -o -name "zabbix" -o -name "kubelet" -o -name "sentry" -o -name ".gemini" -o -name "k3s" -o -name "system-services" -o -name "logstash" -o -name "legacy_credentials" -o -name ".passpie" \)
+  cache_find_slow FIND_CUSTOM "$SEARCH_IN_FOLDER" \( -name "openfire.script" -o -name ".pypirc" -o -name "unattended.xml" -o -name ".secrets.mkey" -o -name ".roadtools_auth" -o -name "*.sqlite" -o -name "airflow.cfg" -o -name "amportal.conf" -o -name "printers.conf" -o -name "*.socket" -o -name "buildserver.log" -o -name "*.crash" -o -name "https-xampp.conf" -o -name "*.ppk" -o -name "*.pgp" -o -name ".mylogin.cnf" -o -name "zabbix_agentd.conf" -o -name "my.cnf" -o -name "*.kdbx" -o -name "sessions-backup.dat" -o -name "*.tf" -o -name "kubelet.conf" -o -name "configuration.php" -o -name "web*.config" -o -name ".vault-token" -o -name "authentication.conf" -o -name "config.php" -o -name "jupyter-*.log" -o -name "unattend.txt" -o -name "nginx.conf" -o -name "*.tfstate" -o -name "httpd.conf" -o -name "*.rdg" -o -name "psk.txt" -o -name "credentials.tfrc.json" -o -name "db.php5" -o -name "vault-ssh-helper.hcl" -o -name "pgsql.conf" -o -name "*.crt" -o -name ".boto" -o -name ".profile" -o -name "RDCMan.settings" -o -name "secrets.yml" -o -name "*.key" -o -name "*ssh*.tgz" -o -name "*.psk" -o -name "passbolt.php" -o -name "ssh*config" -o -name "ConsoleHost_history.txt" -o -name "anaconda-ks.cfg" -o -name "settings.yaml" -o -name "debian.cnf" -o -name "ipsec.conf" -o -name "snyk.config.json" -o -name ".github" -o -name "inputs.conf" -o -name "*.pem" -o -name "*.vdi" -o -name "database.php" -o -name "ddclient.conf" -o -name "KeePass.ini" -o -name "access_tokens.json" -o -name "gitlab.rb" -o -name "SAM" -o -name ".rhosts" -o -name ".bashrc" -o -name "*credential*" -o -name ".credentials.json" -o -name "*.maintenance*" -o -name "printers.xml" -o -name "webmin.acl" -o -name "ffftp.ini" -o -name "secret.asc" -o -name "dockershim.sock" -o -name "*config*.php" -o -name "000-default.conf" -o -name "*.ftpconfig" -o -name "grafana.db" -o -name "users.conf" -o -name "filezilla.xml" -o -name "containerd.sock" -o -name "server.config.yaml" -o -name "*.keyring" -o -name ".mozilla" -o -name "msal_token_cache.json" -o -name "ftp.config" -o -name "database.js" -o -name "setupinfo" -o -name "php.ini" -o -name "rktlet.sock" -o -name "scclient.exe" -o -name "*password*" -o -name "glusterfs.ca" -o -name "protecteduserkey.bin" -o -name "rpcd" -o -name "elasticsearch.y*ml" -o -name "Dockerfile" -o -name ".sudo_as_admin_successful" -o -name "postgresql.conf" -o -name "changedetection-backup-*.zip" -o -name "service_principal_entries.bin" -o -name "rocketchat.service" -o -name "service_principal_entries.json" -o -name "appcmd.exe" -o -name "*.p12" -o -name "*.gpg" -o -name "hostapd.conf" -o -name "conf.php" -o -name "gpg-agent.conf" -o -name "*.vbox" -o -name "SecEvent.Evt" -o -name "clouds.config" -o -name "admin.conf" -o -name "rsyncd.conf" -o -name "azureProfile.json" -o -name "*id_ed25519*" -o -name "*.gnupg" -o -name "data.dat" -o -name "logins.json" -o -name "shadow.bak" -o -name "pgadmin*.db" -o -name "security.sav" -o -name "*.csr" -o -name "default.sav" -o -name "hudson.util.Secret" -o -name "atlantis.db" -o -name "*vnc*.txt" -o -name "autounattend.xml" -o -name "grafana.ini" -o -name "pswm" -o -name "plum.sqlite" -o -name "secrets.ldb" -o -name "backups" -o -name "*_history*" -o -name "system.sav" -o -name ".mcp.json" -o -name "passwd.ibd" -o -name "*.har" -o -name ".git" -o -name "sess_*" -o -name "kadm5.acl" -o -name "bitcoin.conf" -o -name "*knockd*" -o -name ".k5login" -o -name "Safari" -o -name "monitrc" -o -name "sysprep.xml" -o -name "trustdb.gpg" -o -name "FreePBX.conf" -o -name "sip.conf" -o -name "bash.exe" -o -name ".Xauthority" -o -name ".gitconfig" -o -name "*.db" -o -name ".claude.json" -o -name "msal_http_cache.bin" -o -name "password*.ibd" -o -name "gitlab.yml" -o -name "gvm-tools.conf" -o -name "*.pcap" -o -name "crontab.db" -o -name "fastcgi_params" -o -name "*.vhd" -o -name "id_ecdsa*" -o -name "state.vscdb" -o -name "zabbix.conf.php" -o -name "docker.sock" -o -name "*vnc*.xml" -o -name ".msmtprc" -o -name "msal_token_cache.bin" -o -name "*.sqlite3" -o -name "users.digest" -o -name "legacy_credentials.db" -o -name "TokenCache.dat" -o -name "pg_hba.conf" -o -name "datasources.xml" -o -name "software.sav" -o -name "*.asc" -o -name "config" -o -name "passwd" -o -name "guacamole.properties" -o -name ".ldaprc" -o -name ".plan" -o -name "server.xml" -o -name "miniserv.conf" -o -name "Ntds.dit" -o -name "kibana.y*ml" -o -name "Chrome" -o -name ".erlang.cookie" -o -name "config.xml" -o -name "Duplicati-server.sqlite" -o -name "unattend.inf" -o -name "kcpassword" -o -name "SYSTEM" -o -name "docker.socket" -o -name "environment" -o -name "AppEvent.Evt" -o -name "winscp.ini" -o -name "error.log" -o -name "*vnc*.ini" -o -name "*kubeconfig*" -o -name "krb5.conf" -o -name "index.dat" -o -name "id_dsa*" -o -name "keys.log" -o -name "FreeSSHDservice.ini" -o -name "*.keystore" -o -name "known_hosts" -o -name "secring.gpg" -o -name "TeamCity_Backup_*.zip" -o -name "zabbix_server.conf" -o -name "fat.config" -o -name "*.pub" -o -name "recentservers.xml" -o -name "service.properties" -o -name "*.viminfo" -o -name "webserver_config.py" -o -name ".htpasswd" -o -name "*ssh*.tar.gz" -o -name "crontab-ui.service" -o -name "Firefox" -o -name "glusterfs.pem" -o -name "*.der" -o -name "snmpd.conf" -o -name "*.ovpn" -o -name "settings.php" -o -name "sslkeylog.log" -o -name ".lesshst" -o -name ".pgpass" -o -name ".env*" -o -name "terraform.rc" -o -name "bootstrap-kubelet.conf" -o -name "setupinfo.bak" -o -name "credentials.db" -o -name "cloud.cfg" -o -name "access_tokens.db" -o -name "ftp.ini" -o -name "storage.php" -o -name "hosts.equiv" -o -name "unattend.xml" -o -name "log4j-core*.jar" -o -name "proxmox_backup_*.tar.gz" -o -name "Elastix.conf" -o -name "pagefile.sys" -o -name "auth.log" -o -name "config.json" -o -name "ipsec.secrets" -o -name "cesi.conf" -o -name "jetty-realm.properties" -o -name "db.php" -o -name "*.conf" -o -name "wcx_ftp.ini" -o -name "master.key" -o -name "pve-host-*.tar.gz" -o -name "*.vhdx" -o -name "server.conf" -o -name "rsyncd.secrets" -o -name ".google_authenticator" -o -name "*.service" -o -name "mosquitto.conf" -o -name "npbackup.conf" -o -name "docker-compose.yml" -o -name "vsftpd.conf" -o -name "drives.xml" -o -name "*.pcapng" -o -name "*.eap_user" -o -name "key4.db" -o -name "backup" -o -name "*.jks" -o -name "sysprep.inf" -o -name "KeePass.config*" -o -name "settings.inc.php" -o -name "racoon.conf" -o -name "AuthController.php" -o -name "pgadmin4.db" -o -name "*.timer" -o -name "sites.ini" -o -name "*.swp" -o -name "*.keytab" -o -name "nss-pgsql-root.conf" -o -name "access.log" -o -name "iis6.log" -o -name ".flyrc" -o -name "hibernate.cfg.xml" -o -name "*.cer" -o -name "accessTokens.json" -o -name "splunk.secret" -o -name ".npmrc" -o -name "pubring.kbx" -o -name "https.conf" -o -name "credentials.xml" -o -name "ws_ftp.ini" -o -name "glusterfs.key" -o -name "autologin" -o -name "buildserver.script" -o -name "tomcat-users.xml" -o -name "AzureRMContext.json" -o -name "autologin.conf" -o -name "wsl.exe" -o -name "authorized_keys" -o -name "ssh-agent.sock" -o -name "mysqld.cnf" -o -name "influxdb.conf" -o -name "*vnc*.c*nf*" -o -name "*.pfx" -o -name "google-chrome" -o -name "mariadb.cnf" -o -name "eve*.json*" -o -name "sentry.conf.py" -o -name "agent.*" -o -name "KeePass.enforced*" -o -name "ntuser.dat" -o -name "*.kdb" -o -name "aliases" -o -name "sssd.conf" -o -name "wp-config.php" -o -name "authorized_hosts" -o -name "key3.db" -o -name "krb5cc_*" -o -name ".wgetrc" -o -name "nss-pgsql.conf" -o -name "mongod*.conf" -o -name "storage.json" -o -name "modules.conf" -o -name "snyk.json" -o -name "apt.conf" -o -name "openfire.xml" -o -name "*backup*.zip" -o -name "*.psafe3" -o -name "settings" -o -name "smb.conf" -o -name "parameters.php" -o -name ".terraformrc" -o -name "supervisord.conf" -o -name "pwd.ibd" -o -name "com.operasoftware.Opera" -o -name "crio.sock" -o -name "firebase-tools.json" -o -name "frakti.sock" -o -name "rclone.conf" -o -name "exports" -o -name "*.vmdk" -o -name ".recently-used.xbel" -o -name "state.vscdb.backup" -o -name ".axelrc" -o -name "NetSetup.log" -o -name ".k5users" -o -name "sitemanager.xml" -o -name "pass.php" -o -name ".git-credentials" -o -name "api_key" -o -name "my.ini" -o -name "adc.json" -o -name "groups.xml" -o -name "creds*" -o -name "software" -o -name "scheduledtasks.xml" -o -name ".monitrc" -o -name "id_rsa*" -o -name "redis.conf" \)
   wait
   FIND_DIR_CUSTOM=$(cat "$FIND_CACHE_DIR/FIND_DIR_CUSTOM" 2>/dev/null)
   FIND_CUSTOM=$(cat "$FIND_CACHE_DIR/FIND_CUSTOM" 2>/dev/null)
@@ -2650,8 +2682,8 @@ except Exception:
 }
 cf31_run_python_probe() {
     CF31_PY="$1"
-    CF31_TMP_PY=$(mktemp /tmp/cf31-probe-XXXXXX.py 2>/dev/null || echo "/tmp/cf31-probe-$$.py")
-    trap 'rm -f "$CF31_TMP_PY"' EXIT HUP INT TERM
+    CF31_TMP_PY=$(mktemp /tmp/cf31-probe-XXXXXX.py 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+    _vipera_register_tmp "$CF31_TMP_PY"
     cat > "$CF31_TMP_PY" <<'PY'
 import errno, os, signal, socket, struct, sys, tempfile, shutil
 try:
@@ -5991,6 +6023,7 @@ check_tcp_80(){
 }
 
 check_tcp_443_bin () {
+  [ "$OFFLINE_MODE" ] && return
   local TIMEOUT_INTERNET_SECONDS_443_BIN=$1
   local url_443="https://1.1.1.1"
   if command -v curl >/dev/null 2>&1; then
@@ -6143,8 +6176,10 @@ vipera_start_host_checker_lookup(){
   [ "$VIPERA_HOST_CHECKER_STARTED" ] && return
   INTERNET_SEARCH_TIMEOUT=15
   VIPERA_HOST_CHECKER_STARTED="1"
-  VIPERA_HOST_CHECKER_OUT=$(mktemp "${TMPDIR:-/tmp}/vipera_host_checker_XXXXXX.json" 2>/dev/null || echo "${TMPDIR:-/tmp}/vipera_host_checker_$$.json")
-  VIPERA_HOST_CHECKER_ERR=$(mktemp "${TMPDIR:-/tmp}/vipera_host_checker_XXXXXX.err"  2>/dev/null || echo "${TMPDIR:-/tmp}/vipera_host_checker_$$.err")
+  VIPERA_HOST_CHECKER_OUT=$(mktemp "${TMPDIR:-/tmp}/vipera_host_checker_XXXXXX.json" 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+  _vipera_register_tmp "$VIPERA_HOST_CHECKER_OUT"
+  VIPERA_HOST_CHECKER_ERR=$(mktemp "${TMPDIR:-/tmp}/vipera_host_checker_XXXXXX.err"  2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+  _vipera_register_tmp "$VIPERA_HOST_CHECKER_ERR"
   _hacktricks_host_checker_url="https://tools.hacktricks.wiki/api/host-checker"
   _hacktricks_payload="$(vipera_host_checker_payload)"
   if command -v curl >/dev/null 2>&1; then
@@ -6303,6 +6338,7 @@ vipera_print_package_vulnerabilities(){
 }
 
 check_tcp_443(){
+  [ "$OFFLINE_MODE" ] && return
   local TIMEOUT_INTERNET_SECONDS_443=$1
   if ! [ -f "/bin/bash" ]; then
     echo "  /bin/bash not found"
@@ -24748,14 +24784,16 @@ fi
 print_title "Extra Checks (CVEs, Cloud, Containers, Secrets)"
 
 # ── Helpers ─────────────────────────────────────────────
-_LPE_PREHITS=$(mktemp /tmp/.lpe_prehits_XXXXXX 2>/dev/null || echo "/tmp/.lpe_prehits_$$")
+_LPE_PREHITS=$(mktemp /tmp/.lpe_prehits_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+_vipera_register_tmp "$_LPE_PREHITS"
 : > "$_LPE_PREHITS"
 extra_hit(){
   printf "${RED}[!] $1${NC}\n"
+  _hit_sec="${_VIPERA_SECTION:-general}"
   if [ -n "$HITS_FILE" ] && [ -f "$HITS_FILE" ]; then
-    echo "$1" >> "$HITS_FILE"
+    printf '%s\t%s\n' "$_hit_sec" "$1" >> "$HITS_FILE"
   else
-    echo "$1" >> "$_LPE_PREHITS"
+    printf '%s\t%s\n' "$_hit_sec" "$1" >> "$_LPE_PREHITS"
   fi
 }
 extra_warn(){ printf "${YELLOW}[*] $1${NC}\n"; }
@@ -24765,7 +24803,8 @@ extra_ok(){ printf "${GREEN}[-] $1${NC}\n"; }
 # ── Sistema de score (early init para chamadas pre-FASE2) ─
 # add_score precisa estar definida antes do primeiro uso (~24782)
 if [ -z "$_LPE_PRESCORE" ]; then
-  _LPE_PRESCORE=$(mktemp /tmp/.lpe_prescore_XXXXXX 2>/dev/null || echo "/tmp/.lpe_prescore_$$")
+  _LPE_PRESCORE=$(mktemp /tmp/.lpe_prescore_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+  _vipera_register_tmp "$_LPE_PRESCORE"
   : > "$_LPE_PRESCORE"
   add_score() {
     if [ -n "$SCORE_FILE" ] && [ -f "$SCORE_FILE" ]; then
@@ -24781,7 +24820,8 @@ fi
 # add_exploit tambem pode ser chamada pre-FASE3 (ex.: CVE-2024-21626);
 # bufferiza em _LPE_PREEXPLOITS ate EXPLOITS_FILE existir (merge na FASE3).
 if [ -z "$_LPE_PREEXPLOITS" ]; then
-  _LPE_PREEXPLOITS=$(mktemp /tmp/.lpe_preexploits_XXXXXX 2>/dev/null || echo "/tmp/.lpe_preexploits_$$")
+  _LPE_PREEXPLOITS=$(mktemp /tmp/.lpe_preexploits_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+  _vipera_register_tmp "$_LPE_PREEXPLOITS"
   : > "$_LPE_PREEXPLOITS"
   add_exploit() {
     if [ -n "$EXPLOITS_FILE" ] && [ -f "$EXPLOITS_FILE" ]; then
@@ -25164,7 +25204,8 @@ done
 # ── Capabilities Avançadas ───────────────────────────────
 print_2title "Capabilities Avancadas e Processos com Caps Ativas"
 # Cache unico de getcap para evitar multiplas varreduras do filesystem
-_GETCAP_CACHE=$(mktemp /tmp/.lpe_getcap_XXXXXX 2>/dev/null || echo "/tmp/.lpe_getcap_$$")
+_GETCAP_CACHE=$(mktemp /tmp/.lpe_getcap_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+_vipera_register_tmp "$_GETCAP_CACHE"
 timeout 60 getcap -r / 2>/dev/null > "$_GETCAP_CACHE"
 grep -E "cap_sys_admin|cap_net_raw|cap_dac_override|cap_setuid|cap_sys_ptrace|cap_sys_module|cap_net_admin" \
   "$_GETCAP_CACHE" | while IFS= read -r line; do extra_hit "CAPABILITY PERIGOSA: $line"; done
@@ -26320,7 +26361,8 @@ done
 
 # ── find / unica passagem (cache para reuso) ─────────────
 print_2title "Cache de Filesystem (find / unica passagem)"
-FIND_CACHE=$(mktemp /tmp/.lpe_find_cache_XXXXXX 2>/dev/null || echo "/tmp/.lpe_find_cache_$$")
+FIND_CACHE=$(mktemp /tmp/.lpe_find_cache_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+_vipera_register_tmp "$FIND_CACHE"
 extra_info "Gerando cache de arquivos graváveis (mais rapido que multiplos finds)..."
 find / -not -path "*/proc/*" -not -path "*/sys/*" \
   \( -writable -o -perm -4000 -o -perm -2000 \) \
@@ -26377,7 +26419,8 @@ fi
 # Uso: vipera.sh -q    -> mostra so os [!] hits
 # Uso: vipera.sh -j    -> salva /tmp/vipera_hits.json
 
-VIPERA_JSON=$(mktemp /tmp/vipera_hits_XXXXXX.json 2>/dev/null || echo "/tmp/vipera_hits_$$.json")
+VIPERA_JSON=$(mktemp /tmp/vipera_hits_XXXXXX.json 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+_vipera_register_tmp "$VIPERA_JSON"
 if [ "$EXTRA_JSON" = "1" ] || [ "$OUTPUT_JSON" = "1" ]; then
   _json_out="${OUTPUT_JSON_FILE:-$VIPERA_JSON}"
   # FINAL_SCORE so e calculado no SUMARIO FINAL (adiante); ler de SCORE_FILE se vazio
@@ -26385,23 +26428,71 @@ if [ "$EXTRA_JSON" = "1" ] || [ "$OUTPUT_JSON" = "1" ]; then
     FINAL_SCORE=$(cat "$SCORE_FILE" 2>/dev/null); FINAL_SCORE=${FINAL_SCORE:-0}
     [ -z "${FINAL_SCORE##*[!0-9]*}" ] && FINAL_SCORE=0
   fi
-  printf '{\n  "score": %s,\n  "hits": [\n' "${FINAL_SCORE:-0}" > "$_json_out"
+  _json_hostname=$(hostname 2>/dev/null | sed 's/\\/\\\\/g; s/"/\\"/g')
+  _json_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)
+  printf '{\n  "version": "%s",\n  "hostname": "%s",\n  "date": "%s",\n  "score": %s,\n  "hits": [\n' \
+    "$VERSION" "$_json_hostname" "$_json_date" "${FINAL_SCORE:-0}" > "$_json_out"
   _first=1
-  while IFS= read -r hit; do
+  while IFS= read -r _raw_hit; do
     [ "$_first" = "1" ] && _first=0 || printf ',\n' >> "$_json_out"
-    _esc=$(printf '%s' "$hit" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    printf '    {"msg": "%s"}' "$_esc" >> "$_json_out"
+    _hit_sec=$(printf '%s' "$_raw_hit" | cut -f1)
+    _hit_msg=$(printf '%s' "$_raw_hit" | cut -f2-)
+    _esc_sec=$(printf '%s' "$_hit_sec" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    _esc_msg=$(printf '%s' "$_hit_msg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    printf '    {"section": "%s", "msg": "%s"}' "$_esc_sec" "$_esc_msg" >> "$_json_out"
   done < "$HITS_FILE"
   printf '\n  ],\n  "reasons": [\n' >> "$_json_out"
   _first=1
   while IFS= read -r r; do
     [ "$_first" = "1" ] && _first=0 || printf ',\n' >> "$_json_out"
-    _pts=$(echo "$r" | grep -oE '\+[0-9]+' | grep -oE '[0-9]+' | head -1)
-    _desc=$(echo "$r" | sed 's/\[+[0-9]*\] //' | sed 's/\\/\\\\/g; s/"/\\"/g')
+    _pts=$(printf '%s' "$r" | grep -oE '\+[0-9]+' | grep -oE '[0-9]+' | head -1)
+    _desc=$(printf '%s' "$r" | sed 's/\[+[0-9]*\] //' | sed 's/\\/\\\\/g; s/"/\\"/g')
     printf '    {"pts": %s, "desc": "%s"}' "${_pts:-0}" "$_desc" >> "$_json_out"
   done < "$SC_REASONS_FILE"
   printf '\n  ]\n}\n' >> "$_json_out"
   printf "\n${BLUE}[i] JSON gerado: %s${NC}\n" "$_json_out"
+fi
+
+# ── Saída HTML (-H <arquivo>) ─────────────────────────────
+if [ -n "$OUTPUT_HTML_FILE" ]; then
+  _html_score="${FINAL_SCORE:-0}"
+  if [ "$_html_score" -ge 30 ]; then _html_risk="CRITICO"; _html_color="#c0392b"
+  elif [ "$_html_score" -ge 20 ]; then _html_risk="ALTO"; _html_color="#e67e22"
+  elif [ "$_html_score" -ge 10 ]; then _html_risk="MÉDIO"; _html_color="#f1c40f"
+  elif [ "$_html_score" -ge 1 ]; then _html_risk="BAIXO"; _html_color="#27ae60"
+  else _html_risk="MÍNIMO"; _html_color="#2ecc71"
+  fi
+  _html_host=$(hostname 2>/dev/null | sed 's/</\&lt;/g; s/>/\&gt;/g')
+  _html_date=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+  cat > "$OUTPUT_HTML_FILE" <<HTMLEOF
+<!DOCTYPE html><html lang="pt"><head><meta charset="UTF-8">
+<title>VIPERA Report — $_html_host</title>
+<style>
+body{font-family:monospace;background:#1a1a1a;color:#e0e0e0;margin:2rem}
+h1{color:#00ff88}h2{color:#7ec8e3;border-bottom:1px solid #333;padding-bottom:.3rem}
+.score{font-size:2rem;font-weight:bold;color:$_html_color}
+.hit{background:#2a0a0a;border-left:3px solid #c0392b;padding:.4rem .8rem;margin:.3rem 0;border-radius:0 4px 4px 0}
+.section-label{font-size:.75rem;color:#888;margin-right:.5rem}
+.reason{background:#1e2a1e;border-left:3px solid #27ae60;padding:.3rem .8rem;margin:.2rem 0;border-radius:0 4px 4px 0}
+.meta{color:#888;font-size:.85rem}
+</style></head><body>
+<h1>VIPERA $VERSION — Relatório de Privilege Escalation</h1>
+<p class="meta">Host: <b>$_html_host</b> &nbsp;|&nbsp; Data: $_html_date</p>
+<p>Score: <span class="score">$_html_score pts — $_html_risk</span></p>
+<h2>Hits</h2>
+HTMLEOF
+  while IFS= read -r _raw_hit; do
+    _hs=$(printf '%s' "$_raw_hit" | cut -f1 | sed 's/</\&lt;/g; s/>/\&gt;/g')
+    _hm=$(printf '%s' "$_raw_hit" | cut -f2- | sed 's/</\&lt;/g; s/>/\&gt;/g')
+    printf '<div class="hit"><span class="section-label">[%s]</span>%s</div>\n' "$_hs" "$_hm" >> "$OUTPUT_HTML_FILE"
+  done < "$HITS_FILE"
+  printf '<h2>Score — Contribuições</h2>\n' >> "$OUTPUT_HTML_FILE"
+  while IFS= read -r r; do
+    _re=$(printf '%s' "$r" | sed 's/</\&lt;/g; s/>/\&gt;/g')
+    printf '<div class="reason">%s</div>\n' "$_re" >> "$OUTPUT_HTML_FILE"
+  done < "$SC_REASONS_FILE"
+  printf '</body></html>\n' >> "$OUTPUT_HTML_FILE"
+  printf "\n${BLUE}[i] Relatório HTML gerado: %s${NC}\n" "$OUTPUT_HTML_FILE"
 fi
 
 # ── Score final de risco ─────────────────────────────────
@@ -26439,9 +26530,12 @@ printf "  5. vipera.sh -r para busca de API keys e segredos\n"
 # ═══════════════════════════════════════════════════════════
 
 # ── Arquivos temporarios seguros (mktemp evita race condition) ───
-HITS_FILE=$(mktemp /tmp/.lpe_hits_XXXXXX 2>/dev/null || echo "/tmp/.lpe_hits_$$")
-SCORE_FILE=$(mktemp /tmp/.lpe_score_XXXXXX 2>/dev/null || echo "/tmp/.lpe_score_$$")
-EXPLOITS_FILE=$(mktemp /tmp/.lpe_exploits_XXXXXX 2>/dev/null || echo "/tmp/.lpe_exploits_$$")
+HITS_FILE=$(mktemp /tmp/.lpe_hits_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+_vipera_register_tmp "$HITS_FILE"
+SCORE_FILE=$(mktemp /tmp/.lpe_score_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+_vipera_register_tmp "$SCORE_FILE"
+EXPLOITS_FILE=$(mktemp /tmp/.lpe_exploits_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
+_vipera_register_tmp "$EXPLOITS_FILE"
 SC_REASONS_FILE="${SCORE_FILE}.reasons"
 : > "$HITS_FILE"; echo "0" > "$SCORE_FILE"; : > "$EXPLOITS_FILE"; : > "$SC_REASONS_FILE"
 # Merge de hits acumulados antes da FASE 3 (extra_hit pre-FASE3)

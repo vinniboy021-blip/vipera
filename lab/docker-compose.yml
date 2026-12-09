@@ -72,3 +72,41 @@ services:
       - ../vipera.sh:/opt/vipera.sh:ro
       - ./results:/results
     command: sleep infinity
+
+  # ── Target 7: Capabilities perigosas ───────────────────
+  target-capabilities:
+    build:
+      context: targets/capabilities
+    container_name: lpe_capabilities
+    hostname: target-capabilities
+    volumes:
+      - ../vipera.sh:/opt/vipera.sh:ro
+      - ./results:/results
+    command: sleep infinity
+    cap_add:
+      - NET_RAW
+      - SYS_PTRACE
+
+  # ── Target 8: PATH Hijack via SUID ─────────────────────
+  target-path_hijack:
+    build:
+      context: targets/path_hijack
+    container_name: lpe_path_hijack
+    hostname: target-path-hijack
+    volumes:
+      - ../vipera.sh:/opt/vipera.sh:ro
+      - ./results:/results
+    command: sleep infinity
+
+  # ── Target 9: Container Escape via docker.sock ─────────
+  target-container_escape:
+    build:
+      context: targets/container_escape
+    container_name: lpe_container_escape
+    hostname: target-container-escape
+    privileged: true
+    volumes:
+      - ../vipera.sh:/opt/vipera.sh:ro
+      - ./results:/results
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: sleep infinity
