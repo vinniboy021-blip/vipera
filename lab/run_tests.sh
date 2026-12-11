@@ -377,74 +377,85 @@ test_new_flags() {
   docker exec "$container" rm -f ~/.vipera.conf 2>/dev/null || true
 }
 
+test_nfs_escape() {
+  header "TARGET: NFS no_root_squash"
+  local out
+  out=$(run_vipera "nfs_escape")
+  assert_contains "$out" "no_root_squash" "Detecta NFS no_root_squash"
+  assert_contains "$out" "no_all_squash|\*(rw)" "Detecta NFS no_all_squash ou *(rw)"
+  assert_contains "$out" "SCORE|score|risco" "Gera score de risco"
+}
+
+test_dbus_systemd() {
+  header "TARGET: D-Bus inseguro + systemd user dirs"
+  local out
+  out=$(run_vipera "dbus_systemd")
+  assert_contains "$out" "dbus.*allow\|allow.*dbus\|context.*default\|default.*context" "Detecta D-Bus policy sem restrição"
+  assert_contains "$out" "systemd.*user.*gravav\|gravav.*systemd.*user\|systemd/user.*777\|777.*systemd" "Detecta systemd user dir gravável"
+  assert_contains "$out" "SCORE|score|risco" "Gera score de risco"
+}
+
 test_new_detections() {
-  header "Testes de Novas Detecções"
+  header "Testes de Novas Detecções (falso-positivo e integração)"
 
-  # NFS no_root_squash via container misc (que tem /etc/exports se configurado)
-  info "Testando detecção NFS no_root_squash..."
-  local misc_out="$RESULTS_DIR/misc.txt"
-  if [ -f "$misc_out" ]; then
-    # O container misc não tem NFS — verificar que não produz falso positivo
-    if ! grep -qi "no_root_squash" "$misc_out" 2>/dev/null; then
-      pass "Sem falso positivo NFS no container misc"
-    else
-      warn "NFS no_root_squash apareceu no misc — verificar se é falso positivo"
-    fi
-  else
-    warn "Output misc.txt não disponível para verificação NFS"
-  fi
-
-  # Cron PATH hijack via container cron
+  # Cron PATH hijack via container cron — falha se output não existir
   info "Testando detecção cron PATH hijack..."
   local cron_out="$RESULTS_DIR/cron.txt"
-  if [ -f "$cron_out" ]; then
-    if grep -qi "PATH.*crontab\|crontab.*PATH\|PATH.*hijack\|writable.*PATH" "$cron_out" 2>/dev/null; then
-      pass "Cron PATH hijack detectado no container cron"
-    else
-      warn "Cron PATH hijack não detectado no output cron.txt (pode não estar configurado no container)"
-    fi
+  if [ ! -f "$cron_out" ]; then
+    fail "Output cron.txt não disponível — execute o target cron antes de new_detections"
   else
-    warn "Output cron.txt não disponível para verificação PATH hijack"
+    assert_contains "$cron_out" "PATH.*crontab\|crontab.*PATH\|PATH.*hijack\|writable.*PATH\|gravav.*PATH" \
+      "Cron PATH hijack detectado no container cron"
   fi
 
-  # SSH agent socket hijacking: verificar no container misc
+  # SSH agent socket hijacking: injetar socket no container misc e retestar
   info "Testando detecção SSH agent socket hijack..."
   local misc_container="lpe_misc"
-  docker exec "$misc_container" bash -c '
-    mkdir -p /tmp/ssh_test
-    touch /tmp/ssh_test/agent.1234
-    chmod 777 /tmp/ssh_test/agent.1234
-    chown root /tmp/ssh_test/agent.1234
-  ' 2>/dev/null || true
-  local agent_out
-  agent_out=$(docker exec "$misc_container" bash /opt/vipera.sh -s -N 2>/dev/null | grep -i "ssh.*agent\|agent.*socket\|agent.*hijack" | head -3 || true)
-  if [ -n "$agent_out" ]; then
-    pass "SSH agent socket hijack detectado: $agent_out"
+  if docker ps | grep -q "$misc_container"; then
+    docker exec "$misc_container" bash -c '
+      mkdir -p /tmp/ssh_test
+      touch /tmp/ssh_test/agent.1234
+      chmod 777 /tmp/ssh_test/agent.1234
+      chown root /tmp/ssh_test/agent.1234 2>/dev/null || true
+    ' 2>/dev/null || true
+    local agent_out
+    agent_out=$(docker exec "$misc_container" bash /opt/vipera.sh -s -N 2>/dev/null \
+      | grep -iE "ssh.*agent|agent.*socket|agent.*hijack" | head -3 || true)
+    if [ -n "$agent_out" ]; then
+      pass "SSH agent socket hijack detectado"
+    else
+      warn "SSH agent socket hijack não detectado (pode precisar de socket de outro uid)"
+    fi
+    docker exec "$misc_container" rm -rf /tmp/ssh_test 2>/dev/null || true
   else
-    warn "SSH agent socket hijack não detectado (pode precisar de ambiente específico)"
+    fail "Container $misc_container não está rodando — necessário para teste SSH agent"
   fi
 
-  # AppArmor complain mode: verificar que não produz falso positivo em container sem AppArmor
+  # AppArmor complain: sem falso positivo em container sem AppArmor
   info "Testando AppArmor sem falso positivo..."
   local cap_out="$RESULTS_DIR/capabilities.txt"
-  if [ -f "$cap_out" ]; then
-    if grep -qi "apparmor.*complain\|complain.*mode" "$cap_out" 2>/dev/null; then
-      warn "AppArmor complain apareceu no capabilities — verificar se é falso positivo"
-    else
-      pass "Sem falso positivo AppArmor complain no container capabilities"
-    fi
+  if [ ! -f "$cap_out" ]; then
+    fail "Output capabilities.txt não disponível — execute o target capabilities antes de new_detections"
   else
-    warn "Output capabilities.txt não disponível para verificação AppArmor"
+    assert_not_contains "$cap_out" "apparmor.*complain|complain.*mode" \
+      "Sem falso positivo AppArmor complain no container capabilities"
   fi
 
-  # Podman rootless: verificar sem falso positivo (containers não têm podman)
+  # Podman rootless: sem falso positivo em containers sem podman
   info "Testando Podman rootless sem falso positivo..."
+  local misc_out="$RESULTS_DIR/misc.txt"
+  if [ ! -f "$misc_out" ]; then
+    fail "Output misc.txt não disponível — execute o target misc antes de new_detections"
+  else
+    assert_not_contains "$misc_out" "podman.*rootless|rootless.*podman" \
+      "Sem falso positivo Podman rootless no container misc"
+  fi
+
+  # NFS: sem falso positivo no container misc (sem /etc/exports)
+  info "Testando NFS sem falso positivo em container misc..."
   if [ -f "$misc_out" ]; then
-    if grep -qi "podman.*rootless\|rootless.*podman" "$misc_out" 2>/dev/null; then
-      warn "Podman rootless apareceu no misc — verificar se é falso positivo"
-    else
-      pass "Sem falso positivo Podman rootless no container misc"
-    fi
+    assert_not_contains "$misc_out" "no_root_squash" \
+      "Sem falso positivo NFS no_root_squash no container misc"
   fi
 }
 
@@ -469,7 +480,7 @@ main() {
   printf "  Target: ${YELLOW}%s${NC}  |  Rebuild: ${YELLOW}%s${NC}  |  Fast: ${YELLOW}%s${NC}\n\n" \
     "$TARGET_FILTER" "$([ $REBUILD -eq 1 ] && echo sim || echo não)" "$([ -n "$FAST_MODE" ] && echo sim || echo não)"
 
-  local targets="suid sudo cron secrets kernel misc capabilities path_hijack container_escape"
+  local targets="suid sudo cron secrets kernel misc capabilities path_hijack container_escape nfs_escape dbus_systemd"
 
   # Build inicial (só se --rebuild)
   if [ "$REBUILD" = "1" ]; then

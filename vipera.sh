@@ -6,6 +6,7 @@ VERSION="2.0.0"
 _VIPERA_TMPFILES=""
 _vipera_register_tmp() { _VIPERA_TMPFILES="$_VIPERA_TMPFILES $1"; }
 _vipera_cleanup() {
+  [ -n "${_VIPERA_WATCHDOG_PID:-}" ] && kill "$_VIPERA_WATCHDOG_PID" 2>/dev/null || true
   for _t in $_VIPERA_TMPFILES; do rm -rf "$_t" 2>/dev/null; done
 }
 trap '_vipera_cleanup' EXIT INT TERM HUP
@@ -184,7 +185,17 @@ for _prearg in "$@"; do
       [ -L "$OUTPUT_SARIF_FILE" ] && { echo "ERROR: --sarif must not be a symlink" >&2; exit 1; };;
     --fail-score=*) _fs_val="${_prearg#--fail-score=}"; case "$_fs_val" in ''|*[!0-9]*) ;; *) FAIL_SCORE="$_fs_val";; esac;;
     --webhook=*) WEBHOOK_URL="${_prearg#--webhook=}"
-      case "$WEBHOOK_URL" in https://*|http://*) ;; *) echo "ERROR: --webhook must start with http:// or https://" >&2; exit 1;; esac;;
+      case "$WEBHOOK_URL" in
+        https://*|http://*) ;;
+        *) echo "ERROR: --webhook must start with http:// or https://" >&2; exit 1;;
+      esac
+      # Rejeitar destinos internos/localhost para evitar SSRF
+      _wh_host=$(printf '%s' "$WEBHOOK_URL" | sed 's|^https\?://||;s|[/?#].*||;s|:.*||')
+      case "$_wh_host" in
+        localhost|*.local|*.localhost|127.*|10.*|192.168.*|169.254.*)
+          echo "ERROR: --webhook não permite destinos internos/localhost" >&2; exit 1;;
+      esac
+      unset _wh_host;;
     --) break;;
   esac
 done
@@ -372,6 +383,19 @@ print_2title(){
     START_T2_TIME=$(date +%s 2>/dev/null)
   fi
   _VIPERA_SECTION="$1"
+  # Section timeout via background watchdog (aplica a subshells também)
+  if [ -n "$SECTION_TIMEOUT" ] && [ "$SECTION_TIMEOUT" -gt 0 ] 2>/dev/null; then
+    # Matar watchdog anterior se existir
+    if [ -n "${_VIPERA_WATCHDOG_PID:-}" ]; then
+      kill "$_VIPERA_WATCHDOG_PID" 2>/dev/null || true
+      _VIPERA_WATCHDOG_PID=""
+    fi
+    # Lançar novo watchdog: aguarda SECTION_TIMEOUT e envia SIGTERM ao script pai
+    ( sleep "$SECTION_TIMEOUT" 2>/dev/null && \
+      printf "\n${YELLOW}[!] Section '%s' timed out after %ss${NC}\n" "$1" "$SECTION_TIMEOUT" >&2 && \
+      kill -TERM $$ 2>/dev/null ) &
+    _VIPERA_WATCHDOG_PID=$!
+  fi
   # Checkpoint/resume support
   if [ -n "$CHECKPOINT_FILE" ]; then
     printf '%s\n' "$1" >> "$CHECKPOINT_FILE" 2>/dev/null
@@ -25058,10 +25082,16 @@ _vipera_register_tmp "$_LPE_PREHITS"
 extra_hit(){
   printf "${RED}[!] $1${NC}\n"
   _hit_sec="${_VIPERA_SECTION:-general}"
-  if [ -n "$HITS_FILE" ] && [ -f "$HITS_FILE" ]; then
-    printf '%s\t%s\n' "$_hit_sec" "$1" >> "$HITS_FILE"
+  _hit_key="${_hit_sec}	$1"
+  # Deduplicar: ignorar hit idêntico (mesma seção + mensagem) já registrado
+  _target_file="${HITS_FILE:-$_LPE_PREHITS}"
+  if [ -n "$_target_file" ] && [ -f "$_target_file" ]; then
+    if grep -qxF "$_hit_key" "$_target_file" 2>/dev/null; then
+      return
+    fi
+    printf '%s\n' "$_hit_key" >> "$_target_file"
   else
-    printf '%s\t%s\n' "$_hit_sec" "$1" >> "$_LPE_PREHITS"
+    printf '%s\n' "$_hit_key" >> "$_LPE_PREHITS"
   fi
 }
 extra_warn(){ printf "${YELLOW}[*] $1${NC}\n"; }
@@ -27365,7 +27395,8 @@ if [ "$_seccomp" = "2" ] 2>/dev/null; then
   _mitigation_note="${_mitigation_note}seccomp(strict) "
   _fs=$(( _fs > 3 ? _fs - 2 : _fs ))
 fi
-[ -n "$_mitigation_note" ] && printf "  ${GREEN}[~] Mitigacoes ativas: %s(score ajustado)${NC}\n\n" "$_mitigation_note"
+[ "$_fs" -lt 0 ] 2>/dev/null && _fs=0
+[ -n "$_mitigation_note" ] && printf "  ${GREEN}[~] Mitigacoes ativas: %s(score ajustado para %d)${NC}\n\n" "$_mitigation_note" "$_fs"
 if [ "$_fs" -ge 40 ] 2>/dev/null; then
   RISK_COLOR="$RED"; RISK_LBL="CRITICO"; RISK_BAR="██████████"
 elif [ "$_fs" -ge 25 ] 2>/dev/null; then

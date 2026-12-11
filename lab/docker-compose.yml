@@ -110,3 +110,25 @@ services:
       - ./results:/results
       - /var/run/docker.sock:/var/run/docker.sock:ro
     command: sleep infinity
+
+  # ── Target 10: NFS no_root_squash ───────────────────────
+  target-nfs_escape:
+    build:
+      context: targets/nfs_escape
+    container_name: lpe_nfs_escape
+    hostname: target-nfs-escape
+    volumes:
+      - ../vipera.sh:/opt/vipera.sh:ro
+      - ./results:/results
+    command: sleep infinity
+
+  # ── Target 11: D-Bus inseguro + systemd user dirs ───────
+  target-dbus_systemd:
+    build:
+      context: targets/dbus_systemd
+    container_name: lpe_dbus_systemd
+    hostname: target-dbus-systemd
+    volumes:
+      - ../vipera.sh:/opt/vipera.sh:ro
+      - ./results:/results
+    command: sleep infinity

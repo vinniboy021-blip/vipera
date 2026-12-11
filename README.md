@@ -133,7 +133,7 @@ Ao final da execução é exibido um **sumário visual** com:
 
 ```json
 {
-  "version": "ng",
+  "version": "2.0.0",
   "hostname": "target01",
   "date": "2026-12-09T10:30:00Z",
   "score": 42,
