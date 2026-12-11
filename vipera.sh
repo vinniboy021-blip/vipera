@@ -26892,7 +26892,7 @@ if [ -n "$OUTPUT_SARIF_FILE" ] && [ -f "${HITS_FILE:-/dev/null}" ]; then
   while IFS= read -r _raw_hit; do
     [ -z "$_raw_hit" ] && continue
     _sarif_sec=$(printf '%s' "$_raw_hit" | cut -f1 | sed 's/\\/\\\\/g; s/"/\\"/g')
-    _sarif_msg=$(printf '%s' "$_raw_hit" | cut -f2- | sed 's/\x1B\[[0-9;]*[mKHfJsu]//g; s/\\/\\\\/g; s/"/\\"/g')
+    _sarif_msg=$(printf '%s' "$_raw_hit" | cut -f2- | sed 's/\x1B\[[0-9;]*[mKHfJsu]//g; s/\\/\\\\/g; s/"/\\"/g; s/[\x00-\x1F]/./g')
     [ "$_sarif_first" = "1" ] && _sarif_first=0 || printf ',\n' >> "$OUTPUT_SARIF_FILE"
     printf '      {"ruleId": "%s", "level": "warning", "message": {"text": "%s"}}' "$_sarif_sec" "$_sarif_msg" >> "$OUTPUT_SARIF_FILE"
   done < "$HITS_FILE"
@@ -26958,7 +26958,10 @@ if [ -f "$_LPE_PRESCORE" ] && [ -s "$_LPE_PRESCORE" ]; then
   rm -f "$_LPE_PRESCORE"
 fi
 
-extra_hit_f() { printf "${RED}[!] $1${NC}\n"; echo "$1" >> "$HITS_FILE"; }
+extra_hit_f() {
+  printf "${RED}[!] $1${NC}\n"
+  printf '%s\t%s\n' "${_VIPERA_SECTION:-general}" "$1" >> "$HITS_FILE"
+}
 extra_warn_f() { printf "${YELLOW}[*] $1${NC}\n"; }
 
 
