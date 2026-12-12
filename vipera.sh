@@ -6243,6 +6243,8 @@ check_ldso_hijack(){
     fi
   done
 }
+# Stub inicial — sobreescrito pela versao completa com dedup na secao Extra Checks
+extra_hit(){ printf "${RED}[!] $1${NC}\n"; }
 check_dbus_policies(){
   for _dbus_dir in /etc/dbus-1/system.d /usr/share/dbus-1/system.d /etc/dbus-1/session.d /usr/share/dbus-1/session.d; do
     [ -d "$_dbus_dir" ] || continue
@@ -23552,13 +23554,14 @@ if ! [ "$SEARCH_IN_FOLDER" ] && ! [ "$IAMROOT" ]; then
   check_ldso_hijack
 fi
 
-fi
+  # D-Bus policies e systemd user dirs (extra_hit disponivel via stub acima)
+  if check_mitre_filter "T1543.001"; then
+    print_2title "D-Bus Policy Files" "T1543.001"
+    check_dbus_policies
+    print_2title "Systemd User Unit Dirs Writable" "T1543.001"
+    check_systemd_user_units
+  fi
 
-if check_mitre_filter "T1543.001"; then
-print_2title "D-Bus Policy Files" "T1543.001"
-check_dbus_policies
-print_2title "Systemd User Unit Dirs Writable" "T1543.001"
-check_systemd_user_units
 fi
 
 if check_mitre_filter "T1546.004"; then
@@ -25097,6 +25100,7 @@ extra_hit(){
 extra_warn(){ printf "${YELLOW}[*] $1${NC}\n"; }
 extra_info(){ printf "${BLUE}[i] $1${NC}\n"; }
 extra_ok(){ printf "${GREEN}[-] $1${NC}\n"; }
+
 
 # ── Sistema de score (early init para chamadas pre-FASE2) ─
 # add_score precisa estar definida antes do primeiro uso (~24782)

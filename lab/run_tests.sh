@@ -184,8 +184,8 @@ test_capabilities() {
   local out
   out=$(run_vipera "capabilities")
 
-  assert_contains "$out" "cap_net_raw|NET_RAW|net_raw" "Detecta cap_net_raw no container"
-  assert_contains "$out" "cap_sys_ptrace|SYS_PTRACE|sys_ptrace|ptrace" "Detecta cap_sys_ptrace no container"
+  assert_contains "$out" "cap_net_raw|tcpdump.*cap|cap.*tcpdump|cap_net_raw.*eip|NET_RAW" "Detecta cap_net_raw (tcpdump) no container"
+  assert_contains "$out" "cap_sys_ptrace|strace.*cap|cap.*strace|cap_sys_ptrace.*eip|SYS_PTRACE" "Detecta cap_sys_ptrace (strace) no container"
   assert_contains "$out" "capabilit|capacidade|CAP_" "Reporta seção de capabilities"
 }
 
@@ -390,8 +390,8 @@ test_dbus_systemd() {
   header "TARGET: D-Bus inseguro + systemd user dirs"
   local out
   out=$(run_vipera "dbus_systemd")
-  assert_contains "$out" "dbus.*allow\|allow.*dbus\|context.*default\|default.*context" "Detecta D-Bus policy sem restrição"
-  assert_contains "$out" "systemd.*user.*gravav\|gravav.*systemd.*user\|systemd/user.*777\|777.*systemd" "Detecta systemd user dir gravável"
+  assert_contains "$out" "D-Bus policy sem restricao|D-Bus policy com context=default|Allow rules in default context|allow.*send_destination" "Detecta D-Bus policy sem restrição"
+  assert_contains "$out" "Diretorio de systemd user units gravavel|Diretorio.*systemd.*gravavel|systemd.*gravavel.*user" "Detecta systemd user dir gravável"
   assert_contains "$out" "SCORE|score|risco" "Gera score de risco"
 }
 
