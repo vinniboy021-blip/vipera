@@ -48,8 +48,10 @@ make vipera TARGET=secrets
 | `capabilities` | `lpe_capabilities` | CAP_NET_RAW (tcpdump) + CAP_SYS_PTRACE (strace) — cross-reference com interpretadores |
 | `path_hijack` | `lpe_path_hijack` | SUID `/usr/local/bin/status_check` chama `ps` sem path absoluto; `/opt/tools` world-writable no início do PATH |
 | `container_escape` | `lpe_container_escape` | docker.sock montado — escape via criação de container privilegiado |
+| `nfs_escape` | `lpe_nfs_escape` | NFS exportado com `no_root_squash`, `no_all_squash` e `*(rw)` |
+| `dbus_systemd` | `lpe_dbus_systemd` | D-Bus policy sem restrição de usuário (`context="default"` + `<allow>`); `/etc/systemd/user` world-writable (chmod 777) |
 
-> **Aviso:** `path_hijack` e `container_escape` são misconfigurações **intencionais** para fins de treino. Não use essas imagens fora de ambiente isolado.
+> **Aviso:** todos os targets contêm misconfigurações **intencionais** para fins de treino. Não use essas imagens fora de ambiente isolado.
 
 ---
 
@@ -68,6 +70,8 @@ O arquivo `run_tests.sh` contém testes distribuídos por categoria:
 | `capabilities` | CAP_NET_RAW, CAP_SYS_PTRACE, cross-reference interpretadores |
 | `path_hijack` | PATH hijack via diretório world-writable |
 | `container_escape` | docker.sock exposure |
+| `nfs_escape` | NFS no_root_squash, no_all_squash, *(rw) |
+| `dbus_systemd` | D-Bus policy sem restrição, systemd user dir gravável |
 | `flags` | Flags -N, -R, -q, -j, -k, -H |
 | `fp` | Falsos positivos (sistema limpo) |
 
@@ -97,7 +101,9 @@ results/
 ├── misc.txt
 ├── capabilities.txt
 ├── path_hijack.txt
-└── container_escape.txt
+├── container_escape.txt
+├── nfs_escape.txt
+└── dbus_systemd.txt
 ```
 
 Resultados com `> 50KB` são **reutilizados** entre execuções (evita re-execução).  

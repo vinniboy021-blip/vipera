@@ -305,9 +305,11 @@ vipera/
         ├── secrets/         # Credenciais expostas
         ├── kernel/          # Container escape + cgroups
         ├── misc/            # umask, ld.so, logrotate, docker group
-        ├── capabilities/    # CAP_NET_RAW + CAP_SYS_PTRACE
+        ├── capabilities/    # CAP_NET_RAW (tcpdump) + CAP_SYS_PTRACE (strace)
         ├── path_hijack/     # SUID + PATH hijack (world-writable /opt/tools)
-        └── container_escape/ # docker.sock escape
+        ├── container_escape/ # docker.sock escape
+        ├── nfs_escape/      # NFS no_root_squash + no_all_squash + *(rw)
+        └── dbus_systemd/    # D-Bus policy sem restrição + /etc/systemd/user world-writable
 ```
 
 ---

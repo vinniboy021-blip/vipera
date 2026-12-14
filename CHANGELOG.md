@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.0.1] — 2026-12-14
+
+### Correções de testes e detecção
+- **capabilities/Dockerfile**: corrigido caminho do tcpdump (`/usr/sbin/tcpdump` → `/usr/bin/tcpdump`) no Debian 12; adicionado `libcap2-bin` e `setcap cap_net_raw+eip` / `cap_sys_ptrace+eip`
+- **vipera.sh**: adicionado stub inicial de `extra_hit()` antes das funções `check_dbus_policies` / `check_systemd_user_units` para permitir chamadas dentro do bloco `interesting_perms_files` (antes da definição completa na seção *Extra Checks*)
+- **run_tests.sh**: padrões de assert do teste `dbus_systemd` atualizados para corresponder ao output real do vipera (`Allow rules in default context`, `Diretorio.*systemd.*gravavel`)
+
+### Lab
+- 2 novos containers: `nfs_escape` e `dbus_systemd`
+- Suite de testes atualizada: `test_nfs_escape()` e `test_dbus_systemd()`
+
+---
+
 ## [2.0.0] — 2026-12-11
 
 ### Novas funcionalidades
@@ -41,7 +54,7 @@
 - JSON com escaping de caracteres de controle
 
 ### Lab
-- 3 novos containers: `capabilities`, `path_hijack`, `container_escape`
+- 5 novos containers: `capabilities`, `path_hijack`, `container_escape`, `nfs_escape`, `dbus_systemd`
 - `run_tests.sh`: `test_new_flags()` e `test_new_detections()` cobrindo todos os novos recursos
 - Dockerfiles com aviso explícito de misconfigurações intencionais
 
