@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.2] — 2026-12-14
+
+### Correção de detecção (falso-negativo)
+- **SUID incomum / GTFOBins lookup**: `COMMON_SUID`/`COMMON_SUID2` usavam `grep -vE` sem âncora contra o **caminho completo**, então qualquer binário cujo caminho contivesse a substring `su` (ex: `/usr/local/bin/bash_suid`) era silenciosamente excluído da detecção — mesmo não sendo `su` de fato. Corrigido para comparar pelo **nome base exato** via `case` (sem regex, sem subshell extra). Esse bug já existia antes desta sessão.
+
+### Performance
+- **Eliminada varredura `find / -perm -4000` triplicada**: a detecção de SUID incomum, o lookup de GTFOBins e a correlação SUID+capabilities cada uma refazia a travessia completa do filesystem. Agora computada uma vez e reutilizada (`_SUID_ALL_FILES`) — elimina ~2 travessias completas de `/` por execução (~20s cada em filesystem típico, medido neste host).
+- Removido `eval echo "\$$var"` na leitura de variáveis de proxy — substituído por expansão indireta nativa do bash (`${!var}`), sem fork de subshell.
+
+- **Eliminado `stat -c` por arquivo no cache "find / única passagem"**: o bloco que combinava `-writable -o -perm -4000 -o -perm -2000` reverificava cada arquivo gravável via `stat` em userspace para descobrir se era SUID/SGID — potencialmente milhares de forks em hosts com muitos arquivos graváveis, já que o predicado `-perm` do próprio `find` já garante o bit. Dividido em duas varreduras puras (`_SUID_ALL_FILES` reaproveitado + nova `_SGID_ALL_FILES`), sem `-writable` (nunca era consumido — o cache era descartado logo após gerado) e sem `stat` por arquivo; deduplicação entre SUID/SGID feita por comparação de caminho.
+
+### Robustez
+- **Vazamento de trap EXIT corrigido**: dois pontos no script faziam `trap '...' 0` para limpar `$FIND_CACHE_DIR`, o que **sobrescrevia** o trap global `_vipera_cleanup` (registrado para EXIT/INT/TERM/HUP). Se o script saísse via `exit` normal nessa janela, qualquer outro temp file já registrado vazava. Corrigido usando o mecanismo existente `_vipera_register_tmp()`.
+- Registrados mais 3 arquivos/diretórios temporários (`temp_file` do monitor de 1 min, `SNAP1_FILE` do diff de processos, `_cg_mount` do teste de release_agent) que não tinham cleanup garantido em caso de SIGTERM (ex: watchdog de `--section-timeout`).
+- **Bug funcional no check de `sudo needrestart -c`**: o código criava o arquivo de config via `mktemp` (que sempre cria o arquivo) e depois checava `[ ! -e "$config" ]` antes de prosseguir — essa condição era **sempre falsa** no caminho normal (o arquivo acabara de ser criado), pulando silenciosamente a checagem de autorização em todo host onde `mktemp` funcionasse. Corrigido usando `mktemp -u` (gera nome único sem criar o arquivo), alinhado com o comentário original ("o config nunca é criado").
+
 ## [2.0.1] — 2026-12-14
 
 ### Correções de testes e detecção

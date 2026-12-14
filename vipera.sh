@@ -986,7 +986,11 @@ if [ "$SEARCH_IN_FOLDER" ]; then
   fi
   if [ -z "$_cache_reuse" ]; then
     FIND_CACHE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vipera-finds.XXXXXX") || exit 1
-    trap 'rm -rf "$FIND_CACHE_DIR"' 0
+    # Registrar no cleanup global em vez de sobrescrever o trap EXIT
+    # (um 'trap ... 0' aqui substituiria _vipera_cleanup e vazaria
+    # qualquer outro temp file ja registrado se o script sair antes
+    # do rm -rf manual mais abaixo)
+    _vipera_register_tmp "$FIND_CACHE_DIR"
   fi
   # FIND ALL KNOWN INTERESTING SOFTWARE FILES
   cache_find_slow FIND_DIR_CUSTOM "$SEARCH_IN_FOLDER" -type d \( -name "mysql" -o -name "ipa" -o -name ".svn" -o -name ".kube*" -o -name "cacti" -o -name "bind" -o -name "dirsrv" -o -name ".cloudflared" -o -name "system.d" -o -name ".bluemix" -o -name "rke2" -o -name "kubernetes.io" -o -name "roundcube" -o -name "ldap" -o -name "wpa_supplicant" -o -name "containerd" -o -name "kubernetes" -o -name "microk8s" -o -name "concourse-auth" -o -name "system-local.d" -o -name "etcd" -o -name "filezilla" -o -name "environments" -o -name "services" -o -name "*jenkins" -o -name "session.d" -o -name "neo4j" -o -name ".docker" -o -name ".codex" -o -name "nginx" -o -name "varnish" -o -name "ErrorRecords" -o -name "Google Cloud Directory Sync" -o -name "pam.d" -o -name "origin" -o -name "keyrings" -o -name "Google Password Sync" -o -name "net.d" -o -name "couchdb" -o -name ".password-store" -o -name "crio" -o -name "backup" -o -name "backups" -o -name ".cursor" -o -name "postfix" -o -name "system-connections" -o -name "sites-enabled" -o -name "gcloud" -o -name "apt.conf.d" -o -name "kube-proxy" -o -name "doctl" -o -name ".claude" -o -name "gh" -o -name ".irssi" -o -name ".git" -o -name "concourse-keys" -o -name "k0s" -o -name "seeddms*" -o -name ".vnc" -o -name "zabbix" -o -name "kubelet" -o -name "sentry" -o -name ".gemini" -o -name "k3s" -o -name "system-services" -o -name "logstash" -o -name "legacy_credentials" -o -name ".passpie" \)
@@ -1019,7 +1023,7 @@ if [ "$find_cache_required" ] && ! [ "$SEARCH_IN_FOLDER" ]; then
   fi
   if [ -z "$_cache_reuse" ]; then
     FIND_CACHE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vipera-finds.XXXXXX") || exit 1
-    trap 'rm -rf "$FIND_CACHE_DIR"' 0
+    _vipera_register_tmp "$FIND_CACHE_DIR"
   fi
   # FIND ALL KNOWN INTERESTING SOFTWARE FILES
   cache_find FIND_DIR_APPLICATIONS ${ROOT_FOLDER}applications -type d \( -name "mysql" -o -name "ipa" -o -name ".svn" -o -name ".kube*" -o -name "cacti" -o -name "dirsrv" -o -name ".cloudflared" -o -name ".bluemix" -o -name "roundcube" -o -name "ldap" -o -name "concourse-auth" -o -name "filezilla" -o -name "environments" -o -name "*jenkins" -o -name "neo4j" -o -name ".docker" -o -name ".codex" -o -name "nginx" -o -name "varnish" -o -name "Google Cloud Directory Sync" -o -name "keyrings" -o -name "Google Password Sync" -o -name "legacy_credentials" -o -name "couchdb" -o -name ".password-store" -o -name "backup" -o -name "backups" -o -name ".cursor" -o -name "postfix" -o -name "sites-enabled" -o -name "gcloud" -o -name "apt.conf.d" -o -name "doctl" -o -name ".claude" -o -name "gh" -o -name ".irssi" -o -name ".git" -o -name "concourse-keys" -o -name "seeddms*" -o -name ".vnc" -o -name "zabbix" -o -name "sentry" -o -name ".gemini" -o -name "logstash" -o -name "ErrorRecords" \)
@@ -4860,6 +4864,7 @@ checkLibblockdevCVE20256019() { (
 checkCreateReleaseAgent(){
   release_agent_breakout3="${release_agent_breakout3:-No}"
   _cg_mount=$(mktemp -d "${TMPDIR:-/tmp}/.vipera_cgroup_XXXXXX" 2>/dev/null) || return
+  _vipera_register_tmp "$_cg_mount"
   for ss in $(awk -F: '/^[0-9]+:/{print $2}' /proc/$$/cgroup 2>/dev/null); do
       case "$ss" in *[!a-z0-9_,]*) continue ;; esac
       if unshare -UrmC --propagation=unchanged sh -c "mount -t cgroup -o '$ss' cgroup '$_cg_mount' >/dev/null 2>&1 && test -w '$_cg_mount/release_agent'" >/dev/null 2>&1 ; then
@@ -11283,7 +11288,8 @@ if ! [ "$SEARCH_IN_FOLDER" ]; then
     print_2title "Different processes executed during 1 min (interesting is low number of repetitions)" "T1057"
     print_info "https://book.hacktricks.wiki/en/linux-hardening/processes-crontab-systemd-dbus/cron-and-systemd-timers.html#observe-short-lived-work"
     temp_file=$(mktemp)
-    if [ "$(ps -e -o user,command 2>/dev/null)" ]; then 
+    _vipera_register_tmp "$temp_file"
+    if [ "$(ps -e -o user,command 2>/dev/null)" ]; then
       for i in $(seq 1 1210); do 
         ps -e -o user,command >> "$temp_file" 2>/dev/null; sleep 0.05; 
       done;
@@ -15048,6 +15054,7 @@ check_interface_sniffable() {
         fi
     elif check_command dumpcap; then
         dumpcap_test_file=$(mktemp /tmp/.vipera_dumpcap_test_XXXXXX.pcap 2>/dev/null || echo "/tmp/.vipera_dumpcap_test_$$.pcap")
+        _vipera_register_tmp "$dumpcap_test_file"
         if timeout 2 dumpcap -i "$iface" -c 1 -q -w "$dumpcap_test_file" >/dev/null 2>&1; then
             rm -f "$dumpcap_test_file" 2>/dev/null
             return 0
@@ -17100,7 +17107,11 @@ if { [ -z "$ROOT_FOLDER" ] || [ "$ROOT_FOLDER" = / ]; } &&
   sudo_needrestart_dir=${TMPDIR:-/tmp}
   if [ -d "$sudo_needrestart_dir" ] && [ -x "$sudo_needrestart_dir" ] &&
      [ -w "$sudo_needrestart_dir" ]; then
-    sudo_needrestart_config=$(mktemp "$sudo_needrestart_dir/vipera-needrestart-XXXXXX.conf" 2>/dev/null || echo "$sudo_needrestart_dir/vipera-needrestart-$$.conf")
+    # -u: gera nome unico SEM criar o arquivo -- o check [ ! -e ] abaixo so
+    # faz sentido (e so passa no caminho normal) se o path nao existir ainda;
+    # sem -u, mktemp cria o arquivo e o check fica sempre falso, pulando
+    # silenciosamente a checagem de needrestart -c
+    sudo_needrestart_config=$(mktemp -u "$sudo_needrestart_dir/vipera-needrestart-XXXXXX.conf" 2>/dev/null || echo "$sudo_needrestart_dir/vipera-needrestart-$$.conf")
     if [ ! -e "$sudo_needrestart_config" ] && [ ! -L "$sudo_needrestart_config" ]; then
       sudo_needrestart_timeout=${TIMEOUT:-$(command -v timeout 2>/dev/null)}
       if [ "$sudo_needrestart_timeout" ]; then
@@ -25565,10 +25576,20 @@ done
 
 # ── SUID Incomum ─────────────────────────────────────────
 print_2title "SUID/SGID Nao-Padrao"
-COMMON_SUID="sudo|su|passwd|ping|ping6|mount|umount|fusermount|newgrp|gpasswd|chsh|chfn|at|crontab|pkexec"
-find / -perm -4000 -type f 2>/dev/null | grep -vE "$COMMON_SUID" | while IFS= read -r f; do
-  extra_hit "SUID incomum: $f"; ls -la "$f"
-done
+# Cache de 'find / -perm -4000' reutilizado nas 3 varreduras SUID abaixo
+# (evita repetir a travessia completa do filesystem 3x)
+_SUID_ALL_FILES="$(find / -perm -4000 -type f 2>/dev/null)"
+if [ -n "$_SUID_ALL_FILES" ]; then
+  printf '%s\n' "$_SUID_ALL_FILES" | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    # Match pelo nome base exato (nao substring) -- evita falso-negativo
+    # em binarios como 'bash_suid' que contem 'su' em qualquer posicao
+    case "${f##*/}" in
+      sudo|su|passwd|ping|ping6|mount|umount|fusermount|newgrp|gpasswd|chsh|chfn|at|crontab|pkexec) continue ;;
+    esac
+    extra_hit "SUID incomum: $f"; ls -la "$f"
+  done
+fi
 
 # ── Grupos Perigosos ─────────────────────────────────────
 print_2title "Grupos com Privilegios Especiais"
@@ -25886,6 +25907,7 @@ if [ "$EXTRA_PSMON" = "1" ]; then
   SNAP3=$(ps -eo pid,user,comm,args --no-headers 2>/dev/null)
   # Comparacao POSIX sem process substitution
   SNAP1_FILE=$(mktemp /tmp/.lpe_snap_XXXXXX)
+  _vipera_register_tmp "$SNAP1_FILE"
   echo "$SNAP1" > "$SNAP1_FILE"
   (echo "$SNAP2"; echo "$SNAP3") | grep -vFf "$SNAP1_FILE" | \
     grep -iE "^[0-9]+ +root" | while IFS= read -r line; do
@@ -26468,10 +26490,15 @@ fi
 # ── GTFOBins lookup automatico para SUIDs ────────────────
 print_2title "GTFOBins Lookup Automatico para Binarios SUID"
 GTFO_LIST="aa-exec alpine ar arj awk base32 base64 basenc bash bridge busybox bzip2 capsh cat choom chown chroot clamscan cmp column comm cp cpio cpulimit csh csplit curl cut dash date dd diff dmesg dmsetup docker dosbox ed emacs env expand expect file find flock fmt fold gawk gdb gimp grep gtester gzip hd head hexdump highlight hping3 iconv install ionice ip jjs join jq ksh ld less logsave look lsof lua make mawk more msgattrib msgcat msgconv msgfilter msgmerge msguniq mv nasm nawk nice nl nmap node nohup od openssl pdb perl pg php picojson pr printenv printf puppet python python2 python3 readelf restic rev rlwrap rsync run-parts ruby runscript rview rvim sed setarch shuf soelim sort sqlite3 ss ssh start-stop-daemon stdbuf strace strings sysctl tac tail taskset tclsh tee telnet tftp time timeout troff ul unexpand uniq unshare update-alternatives uudecode uuencode view vigr vim vimdiff vipw watch wc wget whiptail xargs xxd xz yash zip zsh"
-COMMON_SUID2="sudo|su|passwd|ping|ping6|mount|umount|fusermount|newgrp|gpasswd|chsh|chfn|at|crontab|pkexec|ssh-agent|Xorg"
 extra_info "Cruzando SUIDs encontrados com GTFOBins..."
-find / -perm -4000 -type f 2>/dev/null | grep -vE "$COMMON_SUID2" | while IFS= read -r suid; do
-  bin=$(basename "$suid")
+[ -n "$_SUID_ALL_FILES" ] && printf '%s\n' "$_SUID_ALL_FILES" | while IFS= read -r suid; do
+  [ -n "$suid" ] || continue
+  bin="${suid##*/}"
+  # Match pelo nome base exato -- evita falso-negativo em binarios como
+  # 'bash_suid' que seriam excluidos por substring (ex: 'su' em COMMON_SUID2)
+  case "$bin" in
+    sudo|su|passwd|ping|ping6|mount|umount|fusermount|newgrp|gpasswd|chsh|chfn|at|crontab|pkexec|ssh-agent|Xorg) continue ;;
+  esac
   if echo "$GTFO_LIST" | grep -qw "$bin"; then
     extra_hit "GTFOBINS MATCH: $suid -- https://gtfobins.github.io/gtfobins/$bin/#suid"
     add_score 7 "SUID GTFOBins: $bin"
@@ -26696,24 +26723,30 @@ done
 
 # ── find / unica passagem (cache para reuso) ─────────────
 print_2title "Cache de Filesystem (find / unica passagem)"
-FIND_CACHE=$(mktemp /tmp/.lpe_find_cache_XXXXXX 2>/dev/null || { echo "ERRO: mktemp falhou" >&2; exit 1; })
-_vipera_register_tmp "$FIND_CACHE"
-extra_info "Gerando cache de arquivos graváveis (mais rapido que multiplos finds)..."
-find / -not -path "*/proc/*" -not -path "*/sys/*" \
-  \( -writable -o -perm -4000 -o -perm -2000 \) \
-  -type f 2>/dev/null > "$FIND_CACHE"
-CACHE_COUNT=$(wc -l < "$FIND_CACHE" 2>/dev/null)
-extra_info "Cache gerado: $CACHE_COUNT arquivos interessantes"
+# SUID (-perm -4000) ja esta cacheado em _SUID_ALL_FILES; so falta SGID.
+# Evita refazer a travessia completa do filesystem e evita 'stat -c' por
+# arquivo (potencialmente milhares de forks em hosts com muitos arquivos
+# graváveis) -- o predicado -perm do find ja garante o bit, sem precisar
+# reverificar em userspace.
+_SGID_ALL_FILES="$(find / -not -path "*/proc/*" -not -path "*/sys/*" -perm -2000 -type f 2>/dev/null)"
+CACHE_COUNT=0
+[ -n "$_SUID_ALL_FILES" ] && CACHE_COUNT=$((CACHE_COUNT + $(printf '%s\n' "$_SUID_ALL_FILES" | grep -c .)))
+[ -n "$_SGID_ALL_FILES" ] && CACHE_COUNT=$((CACHE_COUNT + $(printf '%s\n' "$_SGID_ALL_FILES" | grep -c .)))
+extra_info "Cache gerado: $CACHE_COUNT arquivos SUID/SGID"
 
 extra_info "Arquivos SUID/SGID do cache:"
-grep -E "." "$FIND_CACHE" 2>/dev/null | while IFS= read -r f; do
-  perms=$(stat -c "%a" "$f" 2>/dev/null)
-  case "$perms" in
-    *[4-7][0-7][0-7][0-7]) extra_warn "SUID/SGID: $f" ;;
-  esac
+[ -n "$_SUID_ALL_FILES" ] && printf '%s\n' "$_SUID_ALL_FILES" | while IFS= read -r f; do
+  [ -n "$f" ] && extra_warn "SUID/SGID: $f"
 done
-
-rm -f "$FIND_CACHE" 2>/dev/null
+# Reportar SGID apenas para arquivos que NAO sejam SUID (evita duplicar
+# arquivos com os dois bits setados, ja reportados no loop acima)
+if [ -n "$_SGID_ALL_FILES" ]; then
+  printf '%s\n' "$_SGID_ALL_FILES" | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    printf '%s\n' "$_SUID_ALL_FILES" | grep -qxF "$f" && continue
+    extra_warn "SUID/SGID: $f"
+  done
+fi
 
 # ── Hash cracking rapido ─────────────────────────────────
 print_2title "Teste Rapido de Senhas Comuns em /etc/shadow"
@@ -27005,7 +27038,7 @@ fi
 print_2title "Correlacao SUID + Capabilities (escalada direta)"
 CAP_SETUID_BINS=$(grep "cap_setuid\|cap_setgid" "$_GETCAP_CACHE" 2>/dev/null | awk '{print $1}')
 rm -f "$_GETCAP_CACHE" 2>/dev/null
-SUID_BINS=$(find / -perm -4000 -type f 2>/dev/null)
+SUID_BINS="$_SUID_ALL_FILES"
 
 for bin in $CAP_SETUID_BINS; do
   bname=$(basename "$bin")
@@ -27287,7 +27320,7 @@ fi
 # ── Proxy e variaveis de ambiente de rede ────────────────
 print_2title "Proxy e Rotas Internas"
 for var in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ftp_proxy ALL_PROXY; do
-  val=$(eval echo "\$$var" 2>/dev/null)
+  val="${!var}"
   [ -n "$val" ] && extra_warn_f "Proxy configurado: $var=$val"
 done
 
